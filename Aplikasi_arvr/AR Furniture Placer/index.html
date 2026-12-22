@@ -1,0 +1,4196 @@
+<!doctype html>
+<html lang="id">
+  <!--
+  ============================================================
+  CAPSTONE WebAR - SHOWROOM INTERAKTIF
+  "Membangun Aplikasi WebAR Pertama Menggunakan Standar Industri
+  Three.js & WebXR Device API"
+  ============================================================
+  Checklist tugas dalam kode ini:
+  1. Persiapan wajib : browser Chrome + Google Play Services for AR
+                       (ARCore) + SSL HTTPS/localhost (lihat panel awal).
+  2. Setup index.html: Three.js r128 resmi via Cloudflare CDN
+                       (cdnjs.cloudflare.com/ajax/libs/three.js/r128)
+                       + GLTFLoader r128 via jsDelivr (Cloudflare).
+  3. WebGLRenderer   : renderer.xr.enabled = true + alpha: true
+                       (kanvas transparan untuk passthrough AR).
+  4. Sesi Immersive-AR: requestSession("immersive-ar") meminta izin
+                       kamera spasial; reference space DIKUNCI "local"
+                       (renderer.xr.setReferenceSpaceType("local"));
+                       "local-floor" hanya dipakai sebagai alat ukur
+                       tinggi mata untuk kalibrasi lantai.
+  5. Render loop     : renderer.setAnimationLoop() stabil 60 FPS;
+                       kubus demo 20 cm berotasi stabil di titik
+                       penempatannya (pilih "Kubus Demo 20 cm").
+  Capstone:
+  - Minimal 2 model glTF/GLB skala nyata (floating_fox.glb 0,5 m,
+    phoenix_bird.glb 0,85 m) + tombol switch model di DOM Overlay
+    HUD (juga tombol 1/2/0 di keyboard).
+  - WebXR Hit-Test: hasil frame.getHitTestResults(viewerHitSource)
+    dipakai langsung untuk menempatkan objek di atas bidang fisik
+    (lantai/meja yang terdeteksi); fallback sinar pandang bila
+    bidang tidak tersedia (mode emulator tanpa plane).
+  - Positional Audio 3D: THREE.PositionalAudio (HRTF) menempel pada
+    setiap objek saat diletakkan (nada 220/330/440 Hz, loop,
+    rolloff jarak - volumenya berubah sesuai jarak & arah).
+  - Tersedia sebagai demo HTTPS yang bisa diuji langsung tim
+    penguji di smartphone (Chrome Android + ARCore).
+  - Lingkungan taman membungkus penuh ruang ARVR di EMULATOR dan
+    SMARTPHONE (tampil sama penuh di keduanya); tombol HUD tetap
+    tampil & bisa diklik selama sesi AR di kedua mode via DOM
+    Overlay, termasuk tombol "Keluar AR".
+  ============================================================
+  -->
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <title>Capstone WebAR - Showroom Interaktif</title>
+    <link rel="icon" href="data:," />
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+    <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin />
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/utils/SkeletonUtils.js"></script>
+    <style>
+      * {
+        box-sizing: border-box;
+        -webkit-tap-highlight-color: transparent;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        position: fixed;
+        overscroll-behavior: none;
+        touch-action: none;
+        font-family:
+          system-ui,
+          -apple-system,
+          "Segoe UI",
+          Arial,
+          sans-serif;
+        background: radial-gradient(circle at 50% 30%, #1e293b, #0b1220 70%);
+        color: #fff;
+      }
+      canvas {
+        display: block;
+      }
+      button {
+        font-family: inherit;
+      }
+
+      /* ---------- Panel awal ---------- */
+      #start-panel {
+        position: fixed;
+        z-index: 60;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        width: min(470px, calc(100vw - 24px));
+        max-height: calc(100vh - 24px);
+        overflow: auto;
+        padding: 22px;
+        border: 1px solid #475569;
+        border-radius: 18px;
+        background: rgba(15, 23, 42, 0.97);
+        box-shadow: 0 18px 55px #0008;
+        text-align: center;
+      }
+      #start-panel h1 {
+        font-size: 21px;
+        margin: 0 0 6px;
+      }
+      #start-panel p {
+        color: #cbd5e1;
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      .start-btn {
+        width: 100%;
+        min-height: 46px;
+        border: 0;
+        border-radius: 10px;
+        padding: 12px;
+        margin-top: 9px;
+        color: white;
+        font-weight: 700;
+        font-size: 14px;
+        cursor: pointer;
+      }
+      #emulator-btn {
+        background: #2563eb;
+      }
+      #mobile-btn {
+        background: #059669;
+      }
+      #fallback-btn {
+        background: #475569;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+
+      /* ---------- HUD ---------- */
+      #hud {
+        display: none;
+        position: fixed;
+        inset: 0;
+        z-index: 20;
+        pointer-events: auto;
+      }
+      #touch-layer {
+        position: absolute;
+        inset: 0;
+        pointer-events: auto;
+      }
+      .panel {
+        pointer-events: auto;
+        padding: 12px;
+        border-radius: 14px;
+        border: 1px solid #ffffff30;
+        background: rgba(15, 23, 42, 0.9);
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+      }
+      #hud-top {
+        position: absolute;
+        left: 10px;
+        top: 10px;
+        width: min(360px, calc(100vw - 96px));
+        max-height: calc(100vh - 230px);
+        overflow: auto;
+      }
+      #hud-top strong {
+        font-size: 14px;
+      }
+      .tag {
+        display: inline-block;
+        margin-left: 6px;
+        padding: 3px 7px;
+        border-radius: 6px;
+        background: #334155;
+        font-size: 10px;
+        letter-spacing: 0.04em;
+      }
+      .tag.ok {
+        background: #065f46;
+      }
+      .tag.warn {
+        background: #92400e;
+      }
+      .hint {
+        font-size: 12px;
+        color: #cbd5e1;
+        margin-top: 8px;
+        line-height: 1.45;
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 7px;
+        margin-top: 9px;
+      }
+      .model-btn,
+      .chip {
+        min-height: 38px;
+        padding: 8px 11px;
+        border: 1px solid #64748b;
+        border-radius: 9px;
+        background: #334155;
+        color: #fff;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .model-btn.active {
+        background: #2563eb;
+        border-color: #93c5fd;
+      }
+      .chip.on {
+        background: #059669;
+        border-color: #6ee7b7;
+      }
+      .action-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 7px;
+        margin-top: 9px;
+      }
+      .action-row button {
+        flex: 1 1 96px;
+        min-height: 44px;
+        border: 0;
+        border-radius: 9px;
+        padding: 10px;
+        color: #fff;
+        font-weight: 700;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      #place-btn {
+        background: #059669;
+      }
+      #undo-btn {
+        background: #d97706;
+      }
+      #clear-btn {
+        background: #dc2626;
+      }
+      #status {
+        margin-top: 9px;
+        font-size: 12px;
+        line-height: 1.45;
+        color: #e2e8f0;
+        word-break: break-word;
+      }
+
+      /* ---------- Performa ---------- */
+      #perf-wrap {
+        position: absolute;
+        right: 10px;
+        top: 10px;
+        display: flex;
+        gap: 6px;
+        align-items: flex-start;
+        pointer-events: none;
+      }
+      #perf {
+        pointer-events: auto;
+        min-width: 128px;
+        padding: 9px 10px;
+        border-radius: 12px;
+        border: 1px solid #ffffff28;
+        background: rgba(2, 6, 23, 0.82);
+        font:
+          11px/1.45 ui-monospace,
+          SFMono-Regular,
+          Menlo,
+          monospace;
+        color: #e2e8f0;
+      }
+      #perf b {
+        font-size: 15px;
+        color: #4ade80;
+      }
+      #perf.low b {
+        color: #f87171;
+      }
+      #perf-toggle {
+        pointer-events: auto;
+        width: 40px;
+        height: 40px;
+        border-radius: 10px;
+        border: 1px solid #ffffff28;
+        background: rgba(2, 6, 23, 0.82);
+        color: #e2e8f0;
+        font-size: 15px;
+        cursor: pointer;
+      }
+
+      /* ---------- Diagnostik ---------- */
+      #diag {
+        position: absolute;
+        left: 10px;
+        bottom: 10px;
+        max-width: min(360px, calc(100vw - 24px));
+        max-height: 42vh;
+        overflow: auto;
+        display: none;
+        font:
+          11px/1.5 ui-monospace,
+          SFMono-Regular,
+          Menlo,
+          monospace;
+        white-space: pre-wrap;
+      }
+
+      /* ---------- joystick gerak (kiri) ---------- */
+      #joystick,
+      #lookpad {
+        position: absolute;
+        bottom: 18px;
+        width: 142px;
+        height: 142px;
+        border-radius: 50%;
+        border: 2px solid #ffffff35;
+        background: rgba(15, 23, 42, 0.5);
+        display: block;
+        pointer-events: auto;
+        touch-action: none;
+        user-select: none;
+      }
+      #joystick {
+        left: 18px;
+      }
+      #lookpad {
+        right: 18px;
+      }
+      #knob,
+      #lookknob {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        width: 58px;
+        height: 58px;
+        margin: -29px 0 0 -29px;
+        border-radius: 50%;
+        border: 2px solid #93c5fd;
+        background: rgba(37, 99, 235, 0.85);
+      }
+      #lookknob {
+        background: rgba(5, 150, 105, 0.85);
+        border-color: #6ee7b7;
+      }
+      .jtitle {
+        position: absolute;
+        left: 50%;
+        bottom: -20px;
+        transform: translateX(-50%);
+        font-size: 10px;
+        letter-spacing: 0.08em;
+        color: #94a3b8;
+        white-space: nowrap;
+      }
+      .jlabel {
+        position: absolute;
+        width: 18px;
+        height: 18px;
+        line-height: 18px;
+        text-align: center;
+        font-size: 11px;
+        font-weight: 700;
+        color: #94a3b8;
+        border-radius: 4px;
+      }
+      .jlabel.up {
+        left: 50%;
+        top: 4px;
+        margin-left: -9px;
+      }
+      .jlabel.down {
+        left: 50%;
+        bottom: 4px;
+        margin-left: -9px;
+      }
+      .jlabel.left {
+        left: 4px;
+        top: 50%;
+        margin-top: -9px;
+      }
+      .jlabel.right {
+        right: 4px;
+        top: 50%;
+        margin-top: -9px;
+      }
+      .jlabel.on {
+        color: #fff;
+        background: #2563eb;
+      }
+
+      /* ---------- hint bawah ---------- */
+      #hud-bottom {
+        position: absolute;
+        left: 50%;
+        bottom: 6px;
+        transform: translateX(-50%);
+        width: min(520px, calc(100vw - 190px));
+        text-align: center;
+        font-size: 10.5px;
+        line-height: 1.35;
+        padding: 8px 10px;
+        color: #e2e8f0;
+        pointer-events: none;
+      }
+      /* Petunjuk sentuh disembunyikan di desktop, petunjuk keyboard di HP */
+      #hint-touch {
+        display: none;
+      }
+      @media (max-width: 560px) {
+        #hud-top {
+          width: calc(100vw - 20px);
+          max-height: 40vh;
+        }
+        #hud-bottom {
+          width: calc(100vw - 20px);
+        }
+        .action-row button {
+          min-height: 48px;
+        }
+      }
+      /* Perangkat sentuh: tanpa instruksi keyboard, target sentuh >= 44px */
+      body.touch #hint-keyboard {
+        display: none;
+      }
+      body.touch #hint-touch {
+        display: block;
+      }
+      body.touch .model-btn,
+      body.touch .chip {
+        min-height: 44px;
+        padding: 10px 12px;
+      }
+      body.touch #perf-toggle {
+        width: 44px;
+        height: 44px;
+      }
+      .hidden {
+        display: none !important;
+      }
+
+      /* ---------- crosshair (titik pandang) ---------- */
+      #crosshair {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        width: 26px;
+        height: 26px;
+        margin: -13px 0 0 -13px;
+        border: 1px solid rgba(255, 255, 255, 0.75);
+        border-radius: 50%;
+        pointer-events: none;
+        opacity: 0.95;
+        box-shadow: 0 0 6px #0006;
+      }
+      #crosshair::before,
+      #crosshair::after {
+        content: "";
+        position: absolute;
+        background: #fff;
+        box-shadow: 0 0 3px #000a;
+      }
+      #crosshair::before {
+        left: 11.5px;
+        top: 3px;
+        width: 1.5px;
+        height: 18px;
+      }
+      #crosshair::after {
+        top: 11.5px;
+        left: 3px;
+        width: 18px;
+        height: 1.5px;
+      }
+
+      /* ---------- D-pad gerak ---------- */
+      #dpad {
+        position: absolute;
+        right: 14px;
+        bottom: 14px;
+        display: grid;
+        grid-template-columns: repeat(3, 52px);
+        grid-template-rows: repeat(3, 52px);
+        gap: 6px;
+        pointer-events: auto;
+        touch-action: none;
+      }
+      #dpad button {
+        border: 1px solid #ffffff30;
+        border-radius: 12px;
+        background: rgba(15, 23, 42, 0.72);
+        color: #e2e8f0;
+        font-size: 18px;
+        line-height: 1;
+        cursor: pointer;
+      }
+      #dpad button.active {
+        background: rgba(37, 99, 235, 0.85);
+        border-color: #93c5fd;
+      }
+      #dpad .up {
+        grid-column: 2;
+        grid-row: 1;
+      }
+      #dpad .left {
+        grid-column: 1;
+        grid-row: 2;
+      }
+      #dpad .down {
+        grid-column: 2;
+        grid-row: 3;
+      }
+      #dpad .right {
+        grid-column: 3;
+        grid-row: 2;
+      }
+      #dpad .center {
+        grid-column: 2;
+        grid-row: 2;
+        border-style: dashed;
+        font-size: 9px;
+        color: #94a3b8;
+      }
+      @media (max-width: 560px) {
+        #dpad {
+          grid-template-columns: repeat(3, 46px);
+          grid-template-rows: repeat(3, 46px);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <!-- ============ PANEL AWAL ============ -->
+    <section id="start-panel">
+      <h1>WebAR Showroom Interaktif &mdash; Taman Kecil</h1>
+      <p>
+        Lingkungan ARVR dibungkus penuh taman 3D nyata: rumput, pagar tanaman,
+        pohon, lampu taman, dan <b>2 batu besar pajangan</b> yang permukaannya
+        bisa ditumpu model. Furniture bertema (Ruang Meeting, Kelas, Tamu,
+        Taman) tetap bisa dipilih: reticle menempel di meja/kursi atau puncak
+        batu, di lantai, atau melayang saat mendongak. Gerak POV FPS (WASD /
+        panah / kontroler), audio spasial 3D, dan pemantauan FPS.
+      </p>
+      <p>
+        Di <b>smartphone</b>, lingkungan taman tampil nyata persis seperti di
+        emulator, semua tombol HUD tetap tampil dan bisa diklik langsung selama
+        sesi AR (DOM Overlay): pilih model, tema, gerak joystick, letakkan
+        model, sampai tombol <b>Keluar AR</b>.
+      </p>
+      <button id="emulator-btn" class="start-btn">
+        MULAI AR &mdash; EMULATOR LAPTOP
+      </button>
+      <button id="mobile-btn" class="start-btn">
+        MULAI AR &mdash; SMARTPHONE (DOM OVERLAY)
+      </button>
+      <button id="fallback-btn" class="start-btn">
+        MODE 3D &mdash; TANPA AR (CADANGAN)
+      </button>
+      <p id="start-msg" style="font-size: 12px; margin: 10px 0 0">
+        Status: Memuat aplikasi...
+      </p>
+      <p style="font-size: 11px; margin: 8px 0 0; color: #94a3b8">
+        Persiapan wajib (poin 1): browser <b>Chrome</b>,
+        <b>Google Play Services for AR (ARCore)</b>, dan
+        <b>SSL HTTPS/localhost</b>. Emulator: Chrome desktop + ekstensi
+        Immersive Web Emulator. Smartphone: Chrome Android + ARCore (wajib
+        HTTPS).
+      </p>
+    </section>
+
+    <!-- ============ HUD ============ -->
+    <div id="hud">
+      <div id="touch-layer"></div>
+
+      <div id="hud-top" class="panel">
+        <strong>Showroom 3D</strong><span id="mode-tag" class="tag">MODE</span>
+        <div class="hint" id="input-hint">
+          Input: <span id="input-state">-</span>
+        </div>
+        <div class="hint">Pilih model untuk penempatan berikutnya:</div>
+        <div class="row">
+          <button class="model-btn active" data-model="0">Floating Fox</button>
+          <button class="model-btn" data-model="1">Phoenix Bird</button>
+          <button class="model-btn" data-model="2">Kubus Demo 20 cm</button>
+        </div>
+        <div class="hint">
+          Tema furniture di taman &mdash; permukaannya bisa ditumpu model:
+        </div>
+        <div class="row">
+          <button class="model-btn theme-btn active" data-theme="meeting">
+            Meeting
+          </button>
+          <button class="model-btn theme-btn" data-theme="kelas">Kelas</button>
+          <button class="model-btn theme-btn" data-theme="tamu">Tamu</button>
+          <button class="model-btn theme-btn" data-theme="taman">Taman</button>
+          <button class="model-btn theme-btn" data-theme="kosong">
+            Kosong
+          </button>
+        </div>
+        <div class="row">
+          <button id="ctrl-toggle" class="chip on">Kontroler: ON</button>
+          <button id="audio-toggle" class="chip on">Audio: ON</button>
+          <button id="run-btn" class="chip">Lari: OFF</button>
+          <button id="perfmode-btn" class="chip">Perf mode: OFF</button>
+          <button id="eye-down" class="chip">Tinggi &minus;</button>
+          <button id="eye-val" class="chip" disabled>POV 1.60 m</button>
+          <button id="eye-up" class="chip">Tinggi +</button>
+          <button id="exit-btn" class="chip">Keluar AR</button>
+          <button id="mode3d-btn" class="chip">Ke Mode 3D</button>
+          <button id="floor-toggle" class="chip on">Lingkungan: ON</button>
+          <button id="diag-toggle" class="chip">Diagnostik</button>
+        </div>
+        <div class="row" id="step-row">
+          <button class="chip step" data-step="w">&#9650; Maju</button>
+          <button class="chip step" data-step="s">&#9660; Mundur</button>
+          <button class="chip step" data-step="a">&#9664; Kiri</button>
+          <button class="chip step" data-step="d">&#9654; Kanan</button>
+          <button class="chip step" data-step="turnL">&#8634; Putar</button>
+          <button class="chip step" data-step="turnR">&#8635; Putar</button>
+        </div>
+        <div class="action-row">
+          <button id="place-btn">Letakkan Model</button>
+          <button id="undo-btn">Hapus Terakhir</button>
+          <button id="clear-btn">Hapus Semua</button>
+        </div>
+        <div id="status">Status: Memuat aplikasi...</div>
+      </div>
+
+      <div id="perf-wrap">
+        <div id="perf">
+          <div><b id="fps-now">--</b> FPS</div>
+          <div>frame <span id="frame-avg">--</span> ms</div>
+          <div>p95 <span id="frame-p95">--</span> ms</div>
+          <div>objek <span id="obj-count">0</span></div>
+          <div>kualitas <span id="quality">1.00x</span></div>
+          <div>POV <span id="pov">0.0, 0.0</span></div>
+        </div>
+        <button id="perf-toggle" title="Tampil/sembunyi HUD FPS">FPS</button>
+      </div>
+
+      <div id="diag" class="panel"></div>
+
+      <div id="crosshair"></div>
+
+      <div id="joystick">
+        <span class="jlabel up" data-dir="w">W</span>
+        <span class="jlabel left" data-dir="a">A</span>
+        <span class="jlabel right" data-dir="d">D</span>
+        <span class="jlabel down" data-dir="s">S</span>
+        <div id="knob"></div>
+        <div class="jtitle">GERAK</div>
+      </div>
+
+      <div id="lookpad">
+        <div id="lookknob"></div>
+        <div class="jtitle">PANDANG</div>
+      </div>
+
+      <div id="hud-bottom" class="panel">
+        <span id="hint-keyboard">
+          <b>Stick kiri = GERAK</b> (maju W, mundur S, kiri A, kanan D) &middot;
+          <b>Stick kanan = PANDANG</b> (menoleh/mendongak). Reticle
+          <b>putih</b> = POV kamera (di situ model muncul; mendongak = reticle
+          naik, model bisa melayang). Reticle <b>biru</b> = arah gerak.
+          Keyboard: <b>W/A/S/D</b> atau <b>panah</b> = jalan, <b>Shift</b> =
+          lari, <b>1/2/0</b> = pilih model, <b>3–7</b> = tema furniture,
+          <b>Enter/Spasi</b> = letakkan, <b>Backspace/Delete</b> = hapus
+          terakhir, <b>C</b> = hapus semua. Kontroler: <b>stick kiri</b> =
+          jalan, <b>stick kanan</b> = putar, <b>trigger</b> = letakkan. Arahkan
+          reticle ke meja/kursi tema atau puncak batu besar untuk meletakkan
+          model DI ATASnya.
+        </span>
+        <span id="hint-touch">
+          <b>Joystick kiri</b> = jalan, <b>geser layar</b> = melihat sekeliling,
+          tombol <b>Letakkan Model</b> = menempatkan model di titik reticle
+          (mendongak = melayang, mengarah ke meja = di atas meja, ke batu besar
+          = di atas batu).
+        </span>
+      </div>
+    </div>
+
+    <script>
+      (() => {
+        "use strict";
+
+        // ============================================================
+        // KONFIGURASI
+        // ============================================================
+        const CFG = {
+          modelBasePath: "./models/",
+          // CAPSTONE: minimal 2 model glTF/GLB berskala nyata:
+          //  - Floating Fox : rubah dewasa, tinggi +- 0,5 m
+          //  - Phoenix Bird : burung, tinggi +- 0,85 m
+          // heightM memaksa skala nyata apa pun sumber filenya.
+          // cdn = sumber cadangan via CDN (jsDelivr) bila folder
+          // ./models/ tidak ada, supaya demo HTTPS tetap berjalan.
+          models: [
+            {
+              file: "floating_fox.glb",
+              label: "Floating Fox",
+              heightM: 0.5,
+              cdn: "https://cdn.jsdelivr.net/gh/KhronosGroup/glTF-Sample-Models@master/2.0/Fox/glTF-Binary/Fox.glb",
+            },
+            {
+              file: "phoenix_bird.glb",
+              label: "Phoenix Bird",
+              heightM: 0.85,
+              cdn: "https://cdn.jsdelivr.net/gh/mrdoob/three.js@r128/examples/models/gltf/Flamingo.glb",
+            },
+            {
+              // POIN 5: kubus demo 20 cm berotasi stabil (prosedural,
+              // selalu tersedia tanpa file GLB).
+              special: "cube20",
+              label: "Kubus Demo 20 cm",
+              heightM: 0.2,
+            },
+          ],
+          fallbackHeightM: 0.5,
+          fallbackDistanceM: 1.2,
+          moveSpeed: 0.55, // m/detik (langkah pelan, tidak meloncat)
+          runSpeed: 1.3,
+          maxStepPerFrame: 0.025, // batas jarak per frame (anti-loncat)
+          snapTurn: Math.PI / 6, // 30 derajat
+          deadzone: 0.18,
+          minPlaceDistance: 0.35,
+          maxPlaceDistance: 6,
+        };
+
+        const $ = (id) => document.getElementById(id);
+        const startPanel = $("start-panel");
+        const hud = $("hud");
+        const startMsg = $("start-msg");
+        const statusEl = $("status");
+        const modeTag = $("mode-tag");
+        const inputState = $("input-state");
+        const diagEl = $("diag");
+
+        const log = [];
+        function setStatus(msg) {
+          const line = String(msg);
+          if (statusEl) statusEl.textContent = "Status: " + line;
+          if (startMsg && startPanel.style.display !== "none") {
+            startMsg.textContent = "Status: " + line;
+          }
+          log.push(new Date().toLocaleTimeString() + "  " + line);
+          if (log.length > 40) log.shift();
+          renderDiag();
+        }
+        function lastError(msg) {
+          log.push(new Date().toLocaleTimeString() + "  ! " + msg);
+          if (log.length > 40) log.shift();
+          renderDiag();
+        }
+
+        // ============================================================
+        // GUARD LIBRARY
+        // ============================================================
+        if (typeof THREE === "undefined" || !THREE.GLTFLoader) {
+          setStatus(
+            "Library Three.js gagal dimuat. Periksa koneksi internet lalu muat ulang.",
+          );
+          document
+            .querySelectorAll(".start-btn")
+            .forEach((b) => (b.disabled = true));
+          return;
+        }
+        THREE.Cache.enabled = true;
+
+        // ============================================================
+        // RENDERER / SCENE / CAMERA / RIG
+        // Kamera selalu berada di dalam rig (dolly). Yang dipindah saat
+        // berjalan adalah rig, jadi model di scene tidak ikut bergeser.
+        // ============================================================
+        const scene = new THREE.Scene();
+        // Semua isi ruangan (lantai, reticle, model) berada di worldRoot.
+        // Di sesi XR yang kamera-nya dikunci headset, "berjalan" dilakukan
+        // dengan menggeser worldRoot — bukan kamera.
+        const worldRoot = new THREE.Group();
+        scene.add(worldRoot);
+        const camera = new THREE.PerspectiveCamera(
+          70,
+          window.innerWidth / window.innerHeight,
+          0.01,
+          60,
+        );
+        const rig = new THREE.Group();
+        rig.add(camera);
+        scene.add(rig);
+
+        const renderer = new THREE.WebGLRenderer({
+          antialias: true,
+          alpha: true,
+          powerPreference: "high-performance",
+        });
+        const BASE_PIXEL_RATIO = Math.min(window.devicePixelRatio || 1, 1.75);
+        renderer.setPixelRatio(BASE_PIXEL_RATIO);
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setClearColor(0x000000, 0);
+        renderer.xr.enabled = true;
+        // POIN 4 TUGAS: reference space type DIKUNCI "local" — standar
+        // tutorial WebAR (origin di posisi kepala saat sesi dimulai).
+        renderer.xr.setReferenceSpaceType("local");
+        renderer.outputEncoding = THREE.sRGBEncoding;
+        document.body.appendChild(renderer.domElement);
+
+        // Cahaya diselaraskan dengan atmosfer taman siang hari (langit
+        // biru cerah + pantulan rumput hijau) supaya model, furniture,
+        // dan lingkungan taman menyatu, bukan saling kontras.
+        scene.add(new THREE.HemisphereLight(0xcfe4ff, 0x3c5a34, 1.0));
+        const keyLight = new THREE.DirectionalLight(0xfff1dc, 0.85);
+        keyLight.position.set(-4, 7, -5);
+        scene.add(keyLight);
+        scene.add(new THREE.AmbientLight(0x8fa38f, 0.35));
+
+        // ============================================================
+        // ATMOSFER TAMAN (dome langit siang + kabut lembut + matahari)
+        // Warna kabut = warna cakrawala dome, jadi rumput/pagar/model
+        // memudar mulus ke lingkungan: taman terasa SATU kesatuan yang
+        // membungkus penuh ruang ARVR, bukan box yang ditempel.
+        // ============================================================
+        const ATMO_HORIZON = 0xcfe3ee;
+        const ATMO_HORIZON_HEX = "#cfe3ee";
+        const DOME_OPACITY = 1.0;
+        const roomFog = new THREE.Fog(ATMO_HORIZON, 7, 26);
+        scene.fog = roomFog;
+
+        // Dome langit SIANG: gradasi zenit biru -> cakrawala pucat, lalu
+        // hijau lumut di bawah cakrawala. Khatulistiwa dome tepat di y=0
+        // sehingga cakrawala selalu sejajar dengan rumput.
+        function buildSkyDome() {
+          const R = 30;
+          const geo = new THREE.SphereGeometry(R, 48, 24);
+          const pos = geo.attributes.position;
+          const cTop = new THREE.Color(0x2f7bc4);
+          const cHor = new THREE.Color(ATMO_HORIZON);
+          const cBot = new THREE.Color(0xa9c4a0);
+          const colors = new Float32Array(pos.count * 3);
+          const c = new THREE.Color();
+          for (let i = 0; i < pos.count; i++) {
+            const y = pos.getY(i) / R; // -1..1
+            if (y >= 0) c.copy(cTop).lerp(cHor, Math.pow(1 - y, 1.7));
+            else c.copy(cHor).lerp(cBot, Math.pow(-y, 0.75));
+            colors[i * 3] = c.r;
+            colors[i * 3 + 1] = c.g;
+            colors[i * 3 + 2] = c.b;
+          }
+          geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+          const mat = new THREE.MeshBasicMaterial({
+            vertexColors: true,
+            side: THREE.BackSide,
+            transparent: true,
+            opacity: DOME_OPACITY,
+            fog: false,
+            depthWrite: false,
+          });
+          const mesh = new THREE.Mesh(geo, mat);
+          mesh.renderOrder = -10;
+          mesh.frustumCulled = false;
+          mesh.name = "sky-dome";
+
+          // Matahari + halo: mengikuti arah keyLight (kiri-depan-atas)
+          // supaya arah cahaya model dan posisi matahari terasa konsisten.
+          // Sebagai child dome, ikut tersembunyi saat "Lingkungan: OFF".
+          const sunDir = new THREE.Vector3(-4, 5, -5).normalize();
+          const sun = new THREE.Mesh(
+            new THREE.CircleGeometry(1.35, 28),
+            new THREE.MeshBasicMaterial({ color: 0xfff3cf, fog: false }),
+          );
+          sun.position.copy(sunDir).multiplyScalar(R - 1.6);
+          sun.lookAt(0, 0, 0);
+          mesh.add(sun);
+          const halo = new THREE.Mesh(
+            new THREE.CircleGeometry(2.9, 28),
+            new THREE.MeshBasicMaterial({
+              color: 0xfff3cf,
+              transparent: true,
+              opacity: 0.28,
+              fog: false,
+              depthWrite: false,
+            }),
+          );
+          halo.position.copy(sunDir).multiplyScalar(R - 1.8);
+          halo.lookAt(0, 0, 0);
+          mesh.add(halo);
+          return mesh;
+        }
+        const dome = buildSkyDome();
+        // Langit di scene root: tidak ikut bergeser saat worldRoot digeser.
+        scene.add(dome);
+
+        // Tekstur rumput prosedural: bercak hijau bervariasi + garis potong
+        // rumput samar; tepi taman memudar persis ke warna cakrawala
+        // sehingga tidak ada lingkaran bercangkang.
+        function buildFloorTexture() {
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 512;
+          const ctx = canvas.getContext("2d");
+          ctx.fillStyle = "#4c8a3d";
+          ctx.fillRect(0, 0, 512, 512);
+          const tones = [
+            "#3e7a32",
+            "#57954a",
+            "#67a858",
+            "#427c37",
+            "#6fb061",
+            "#3a7030",
+          ];
+          for (let i = 0; i < 2600; i++) {
+            ctx.fillStyle = tones[(Math.random() * tones.length) | 0];
+            ctx.globalAlpha = 0.14 + Math.random() * 0.3;
+            ctx.fillRect(
+              Math.random() * 512,
+              Math.random() * 512,
+              1.5 + Math.random() * 3.5,
+              1 + Math.random() * 2,
+            );
+          }
+          ctx.globalAlpha = 1;
+          // Jejak "potong rumput" samar biar terasa taman yang dirawat.
+          ctx.fillStyle = "#ffffff";
+          for (let s = 0; s < 8; s++) {
+            ctx.globalAlpha = s % 2 ? 0.05 : 0;
+            ctx.fillRect(s * 64, 0, 32, 512);
+          }
+          ctx.globalAlpha = 1;
+          const g = ctx.createRadialGradient(256, 256, 120, 256, 256, 256);
+          g.addColorStop(0, "rgba(207,227,238,0)");
+          g.addColorStop(1, ATMO_HORIZON_HEX);
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, 512, 512);
+          return new THREE.CanvasTexture(canvas);
+        }
+
+        // ============================================================
+        // TAMAN KECIL (lingkungan 3D nyata pembungkus ruang ARVR)
+        // Rumput, pagar tanaman, pohon, lampu taman, jalan batu, dan
+        // 2 BATU BESAR pajangan. Semuanya mesh 3D sungguhan — bukan
+        // sekadar latar visual seperti lingkungan bawaan emulator —
+        // sehingga reticle bisa menempel, model bisa diletakkan DI
+        // ATAS batu, dan objek yang diletakkan bersentuhan dengan
+        // permukaan taman.
+        // ============================================================
+        const showroom = new THREE.Group();
+        showroom.name = "showroom";
+
+        // Rumput: bidang lebar menutup seluruh cakrawala taman.
+        const floorPlane = new THREE.Mesh(
+          new THREE.CircleGeometry(24, 72).rotateX(-Math.PI / 2),
+          new THREE.MeshStandardMaterial({
+            map: buildFloorTexture(),
+            roughness: 1,
+            metalness: 0,
+          }),
+        );
+        floorPlane.position.y = 0.002;
+        showroom.add(floorPlane);
+
+        const HALF_ROOM = 5;
+        const ROOM_HEIGHT = 2.2;
+
+        // Bayangan lembut di bawah objek taman (tekstur radial).
+        const blobTex = (() => {
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 128;
+          const ctx = canvas.getContext("2d");
+          const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+          g.addColorStop(0, "rgba(6,20,10,0.5)");
+          g.addColorStop(0.6, "rgba(6,20,10,0.24)");
+          g.addColorStop(1, "rgba(6,20,10,0)");
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, 128, 128);
+          return new THREE.CanvasTexture(canvas);
+        })();
+        function groundShadow(r, x, z) {
+          const m = new THREE.Mesh(
+            new THREE.CircleGeometry(r, 24).rotateX(-Math.PI / 2),
+            new THREE.MeshBasicMaterial({
+              map: blobTex,
+              transparent: true,
+              depthWrite: false,
+            }),
+          );
+          m.position.set(x, 0.014, z);
+          m.renderOrder = 1;
+          return m;
+        }
+
+        // ---- Pagar tanaman: 4 sisi, tinggi segmen bervariasi ----
+        const hedgeMat = new THREE.MeshStandardMaterial({
+          color: 0x2f6b34,
+          roughness: 1,
+        });
+        for (let side = 0; side < 4; side++) {
+          for (let i = 0; i < 8; i++) {
+            const h = 0.85 + Math.random() * 0.4;
+            const seg = new THREE.Mesh(
+              new THREE.BoxGeometry(1.32, h, 0.5),
+              hedgeMat,
+            );
+            const t = -4.55 + i * 1.3;
+            if (side === 0) seg.position.set(t, h / 2, -5.05);
+            else if (side === 1) seg.position.set(t, h / 2, 5.05);
+            else if (side === 2) seg.position.set(-5.05, h / 2, t);
+            else seg.position.set(5.05, h / 2, t);
+            showroom.add(seg);
+          }
+        }
+
+        // ---- Pohon pengeliling taman (di luar pagar) ----
+        const trunkMat = new THREE.MeshStandardMaterial({
+          color: 0x6b4a2f,
+          roughness: 0.9,
+        });
+        const leafMats = [
+          new THREE.MeshStandardMaterial({ color: 0x3e7d3a, roughness: 1 }),
+          new THREE.MeshStandardMaterial({ color: 0x4f9442, roughness: 1 }),
+          new THREE.MeshStandardMaterial({ color: 0x2f6b34, roughness: 1 }),
+        ];
+        const trunkGeo = new THREE.CylinderGeometry(0.1, 0.16, 1.2, 7);
+        const leafGeoA = new THREE.SphereGeometry(0.62, 9, 7);
+        const leafGeoB = new THREE.SphereGeometry(0.42, 8, 6);
+        function makeTree(x, z, s, matIdx) {
+          const g = new THREE.Group();
+          const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+          trunk.position.y = 0.6;
+          g.add(trunk);
+          const lm = leafMats[matIdx % leafMats.length];
+          const a = new THREE.Mesh(leafGeoA, lm);
+          a.position.y = 1.5;
+          g.add(a);
+          const b = new THREE.Mesh(leafGeoB, lm);
+          b.position.set(0.3, 1.18, 0.12);
+          g.add(b);
+          const c = new THREE.Mesh(leafGeoB, lm);
+          c.position.set(-0.32, 1.26, -0.1);
+          g.add(c);
+          g.position.set(x, 0, z);
+          g.scale.setScalar(s);
+          g.rotation.y = Math.random() * Math.PI * 2;
+          return g;
+        }
+        [
+          [-6.4, -5.2, 1.15, 0],
+          [-4.4, -6.6, 0.95, 1],
+          [1.2, -6.8, 1.1, 2],
+          [5.0, -6.2, 1.0, 0],
+          [7.0, -3.4, 1.2, 1],
+          [-7.2, -1.8, 1.05, 2],
+          [6.6, 2.6, 0.9, 2],
+          [-6.8, 3.2, 1.1, 0],
+          [-3.4, 6.6, 1.0, 1],
+          [2.6, 6.9, 1.15, 2],
+          [6.2, 5.8, 0.95, 0],
+          [-6.0, 6.0, 1.2, 1],
+        ].forEach(([x, z, s, m]) => {
+          showroom.add(makeTree(x, z, s, m));
+          showroom.add(groundShadow(0.9 * s, x, z));
+        });
+
+        // ---- Semak di tepi dalam taman ----
+        const bushMat = new THREE.MeshStandardMaterial({
+          color: 0x35703a,
+          roughness: 1,
+        });
+        const bushGeo = new THREE.SphereGeometry(0.4, 9, 7);
+        [
+          [-4.15, -4.15, 1.25],
+          [4.2, -4.0, 1.1],
+          [-4.3, 1.6, 0.95],
+          [4.35, 1.2, 1.15],
+          [-4.0, 4.3, 1.2],
+          [4.1, 4.35, 1.0],
+          [-2.2, 4.4, 0.9],
+          [2.3, 4.45, 1.05],
+        ].forEach(([x, z, s]) => {
+          const b = new THREE.Mesh(bushGeo, bushMat);
+          b.position.set(x, 0.28 * s, z);
+          b.scale.set(s, s * 0.8, s);
+          showroom.add(b);
+          showroom.add(groundShadow(0.6 * s, x, z));
+        });
+
+        // ---- Bunga hiasan berkelompok ----
+        const flowerMats = [
+          0xe86a92, 0xf2b53c, 0xffffff, 0x9b5de5, 0xff8c42,
+        ].map(
+          (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.8 }),
+        );
+        const flowerGeo = new THREE.SphereGeometry(0.045, 6, 5);
+        [
+          [-2.4, -0.7],
+          [2.5, -0.5],
+          [-3.3, -3.3],
+          [3.6, -3.6],
+          [-4.5, 0.4],
+          [4.6, -0.2],
+          [-1.5, 4.6],
+          [1.6, 4.7],
+        ].forEach(([x, z], ci) => {
+          for (let k = 0; k < 6; k++) {
+            const f = new THREE.Mesh(
+              flowerGeo,
+              flowerMats[(ci + k) % flowerMats.length],
+            );
+            f.position.set(
+              x + (Math.random() - 0.5) * 0.55,
+              0.06,
+              z + (Math.random() - 0.5) * 0.55,
+            );
+            f.scale.y = 0.75;
+            showroom.add(f);
+          }
+        });
+
+        // ---- Jalan batu pijakan dari spawn menuju batu besar kanan ----
+        const stoneMat = new THREE.MeshStandardMaterial({
+          color: 0xb9b6ac,
+          roughness: 0.95,
+        });
+        [
+          [0.5, -0.45, 0.3],
+          [1.0, -0.85, 0.26],
+          [1.5, -1.25, 0.29],
+          [2.0, -1.7, 0.24],
+        ].forEach(([x, z, r], i) => {
+          const st = new THREE.Mesh(
+            new THREE.CylinderGeometry(r, r + 0.02, 0.035, 12),
+            stoneMat,
+          );
+          st.position.set(x, 0.018, z);
+          st.rotation.y = i * 0.7;
+          showroom.add(st);
+        });
+
+        // ---- Lampu taman di 4 sudut ----
+        const lampPostMat = new THREE.MeshStandardMaterial({
+          color: 0x4a5258,
+          roughness: 0.6,
+          metalness: 0.4,
+        });
+        const lampBulbMat = new THREE.MeshStandardMaterial({
+          color: 0xffe9b0,
+          emissive: 0xffdf8a,
+          emissiveIntensity: 0.9,
+          roughness: 0.4,
+        });
+        [
+          [-4.5, -4.5],
+          [4.5, -4.5],
+          [-4.5, 4.5],
+          [4.5, 4.5],
+        ].forEach(([x, z]) => {
+          const g = new THREE.Group();
+          const post = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.035, 0.05, 1.5, 8),
+            lampPostMat,
+          );
+          post.position.y = 0.75;
+          g.add(post);
+          const bulb = new THREE.Mesh(
+            new THREE.SphereGeometry(0.11, 10, 8),
+            lampBulbMat,
+          );
+          bulb.position.y = 1.56;
+          g.add(bulb);
+          const cap = new THREE.Mesh(
+            new THREE.ConeGeometry(0.2, 0.14, 8),
+            lampPostMat,
+          );
+          cap.position.y = 1.72;
+          g.add(cap);
+          g.position.set(x, 0, z);
+          showroom.add(g);
+          showroom.add(groundShadow(0.35, x, z));
+        });
+
+        // ============================================================
+        // 2 BATU BESAR pajangan — fitur inti: permukaan puncaknya
+        // DATAR sehingga model bisa diletakkan DI ATASNYA (reticle
+        // menempel, model bersentuhan dengan batu).
+        // ============================================================
+        const rockMat = new THREE.MeshStandardMaterial({
+          color: 0x8b9096,
+          roughness: 0.95,
+          flatShading: true,
+        });
+        const mossMat = new THREE.MeshStandardMaterial({
+          color: 0x5a8f4a,
+          roughness: 1,
+        });
+        const tuftGeo = new THREE.ConeGeometry(0.06, 0.2, 5);
+        const mossGeo = new THREE.SphereGeometry(0.3, 8, 6);
+        const rocks = [];
+        // Noise BERBASIS POSISI: vertex icosahedron tidak terindeks
+        // (duplikat per-face), jadi displacement harus identik untuk
+        // posisi yang sama agar batu tidak retak.
+        function noise3(x, y, z) {
+          const n =
+            Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453;
+          return n - Math.floor(n);
+        }
+        // Boulder puncak datar: noise radial, lalu semua vertex di atas
+        // "topFrac" tinggi dijepret membentuk dataran puncak.
+        function buildBoulderGeo(topFrac) {
+          const geo = new THREE.IcosahedronGeometry(1, 1);
+          const pos = geo.attributes.position;
+          const v = new THREE.Vector3();
+          for (let i = 0; i < pos.count; i++) {
+            v.fromBufferAttribute(pos, i);
+            const n =
+              0.8 +
+              0.38 *
+                noise3(
+                  Math.round(v.x * 13) / 13,
+                  Math.round(v.y * 13) / 13,
+                  Math.round(v.z * 13) / 13,
+                );
+            v.multiplyScalar(n);
+            pos.setXYZ(i, v.x, v.y, v.z);
+          }
+          geo.computeBoundingBox();
+          const minY = geo.boundingBox.min.y;
+          const maxY = geo.boundingBox.max.y;
+          const topY = minY + topFrac * (maxY - minY);
+          for (let i = 0; i < pos.count; i++) {
+            if (pos.getY(i) > topY) pos.setY(i, topY);
+          }
+          geo.computeVertexNormals();
+          const bb = geo.boundingBox;
+          const spread = Math.max(
+            Math.abs(bb.min.x),
+            Math.abs(bb.max.x),
+            Math.abs(bb.min.z),
+            Math.abs(bb.max.z),
+          );
+          geo.translate(0, -minY, 0); // alas batu tepat di y=0
+          return { geo, topWorld: topY - minY, spread };
+        }
+        function addBoulder(x, z, sx, sy, sz, topFrac, plateauR) {
+          const { geo, topWorld, spread } = buildBoulderGeo(topFrac);
+          const rock = new THREE.Mesh(geo, rockMat);
+          rock.scale.set(sx, sy, sz);
+          rock.position.set(x, 0, z);
+          rock.userData.placeable = true;
+          rock.userData.rockIndex = rocks.length;
+          showroom.add(rock);
+          showroom.add(groundShadow(Math.max(sx, sz) * 1.15, x, z));
+
+          // Lumut + rumput pinggiran biar batu menyatu dengan taman.
+          const mossDefs = [
+            [0.62, 1.02, 0.34, 1.0],
+            [-0.55, 1.14, -0.4, 0.72],
+            [0.08, 1.3, -0.72, 0.55],
+          ];
+          for (const [mx, my, mz, ms] of mossDefs) {
+            const moss = new THREE.Mesh(mossGeo, mossMat);
+            moss.position.set(mx, my, mz);
+            moss.scale.set(ms, ms * 0.5, ms);
+            rock.add(moss);
+          }
+          for (let k = 0; k < 5; k++) {
+            const tuft = new THREE.Mesh(tuftGeo, leafMats[k % leafMats.length]);
+            const ang = (k / 5) * Math.PI * 2 + k;
+            const rr = 0.92 + (k % 2) * 0.08;
+            tuft.position.set(Math.cos(ang) * rr, 0.08, Math.sin(ang) * rr);
+            rock.add(tuft);
+          }
+
+          const data = {
+            mesh: rock,
+            cx: x,
+            cz: z,
+            topY: topWorld * sy, // tinggi dataran puncak (dunia)
+            plateauR: plateauR, // radius dataran puncak (dunia)
+            bodyR: spread * Math.max(sx, sz), // radius badan batu (dunia)
+          };
+          rocks.push(data);
+          return data;
+        }
+        // Batu kiri (puncak ±0,8 m) dan batu kanan (puncak ±0,95 m) —
+        // berada di depan titik spawn, di luar area furniture tema.
+        addBoulder(-3.2, -1.3, 0.92, 0.62, 0.88, 0.6, 0.5);
+        addBoulder(3.0, -1.7, 1.05, 0.7, 0.95, 0.62, 0.58);
+
+        // Titik letak DI ATAS batu: proyeksikan ke dataran puncak supaya
+        // model selalu bersentuhan dengan puncak batu, tidak melayang.
+        function snapToRockTop(data, worldPoint) {
+          const local = worldRoot.worldToLocal(worldPoint.clone());
+          let dx = local.x - data.cx;
+          let dz = local.z - data.cz;
+          const r = Math.sqrt(dx * dx + dz * dz);
+          const maxR = data.plateauR * 0.82;
+          if (r > maxR && r > 1e-6) {
+            dx *= maxR / r;
+            dz *= maxR / r;
+          }
+          return worldRoot.localToWorld(
+            new THREE.Vector3(data.cx + dx, data.topY + 0.004, data.cz + dz),
+          );
+        }
+        // Dorong titik lantai keluar dari kaki batu: model di rumput
+        // bersentuhan dengan sisi batu (menempel), tidak menembus batu.
+        function pushOutOfRocks(localPos) {
+          if (!showroom.visible) return localPos;
+          for (const d of rocks) {
+            if (localPos.y > d.topY - 0.08) continue; // sudah di atas batu
+            const dx = localPos.x - d.cx;
+            const dz = localPos.z - d.cz;
+            const r = Math.sqrt(dx * dx + dz * dz);
+            const minR = d.bodyR + 0.16;
+            if (r >= minR) continue;
+            if (r < 1e-4) {
+              localPos.x = d.cx + minR;
+              continue;
+            }
+            const k = minR / r;
+            localPos.x = d.cx + dx * k;
+            localPos.z = d.cz + dz * k;
+          }
+          return localPos;
+        }
+
+        // Glow hangat di pusat taman: reticle dan model "tumbuh" dari
+        // cahaya taman, menyatukan objek dengan lingkungan ARVR.
+        // Dipasang di worldRoot (bukan child showroom) supaya cahayanya
+        // tetap menyala saat taman disembunyikan lewat "Lingkungan".
+        const roomGlow = new THREE.PointLight(0xffe2b0, 0.45, 16, 2);
+        roomGlow.position.set(0, ROOM_HEIGHT - 0.1, 0);
+        worldRoot.add(roomGlow);
+
+        showroom.visible = true;
+        worldRoot.add(showroom);
+
+        // ============================================================
+        // TEMA RUANGAN ARVR (furniture 3D yang BISA DITUMPU model)
+        // Lingkungan ARVR dari emulator hanya latar visual — raycast tidak
+        // bisa menyentuhnya. Karena itu aplikasi menyediakan furniture
+        // bertema (meja meeting, meja kelas, sofa, bangku taman, dll.)
+        // sebagai objek 3D sungguhan: reticle bisa menempel di
+        // permukaannya dan model bisa diletakkan DI ATAS objek ruangan.
+        // Furniture ada di themeRoot — TERPISAH dari showroom — jadi tetap
+        // tampil saat ruang 3D disembunyikan di mode ARVR, seolah
+        // "ruangan" yang mengikuti tema lingkungan ARVR.
+        // ============================================================
+        const themeRoot = new THREE.Group();
+        themeRoot.name = "theme-furniture";
+        worldRoot.add(themeRoot);
+
+        const themeMaterials = {
+          wood: new THREE.MeshStandardMaterial({
+            color: 0x8a6a4a,
+            roughness: 0.7,
+            metalness: 0.05,
+          }),
+          woodDark: new THREE.MeshStandardMaterial({
+            color: 0x5d4632,
+            roughness: 0.75,
+          }),
+          metal: new THREE.MeshStandardMaterial({
+            color: 0x9aa7b8,
+            roughness: 0.35,
+            metalness: 0.6,
+          }),
+          fabric: new THREE.MeshStandardMaterial({
+            color: 0x3f5f8a,
+            roughness: 0.9,
+          }),
+          fabricDark: new THREE.MeshStandardMaterial({
+            color: 0x2c3e57,
+            roughness: 0.9,
+          }),
+          white: new THREE.MeshStandardMaterial({
+            color: 0xe8edf4,
+            roughness: 0.5,
+          }),
+          screen: new THREE.MeshStandardMaterial({
+            color: 0x101826,
+            roughness: 0.3,
+            metalness: 0.4,
+            emissive: 0x1d4ed8,
+            emissiveIntensity: 0.3,
+          }),
+          plant: new THREE.MeshStandardMaterial({
+            color: 0x3e7d4f,
+            roughness: 0.85,
+          }),
+          pot: new THREE.MeshStandardMaterial({
+            color: 0xb0713f,
+            roughness: 0.8,
+          }),
+          rug: new THREE.MeshStandardMaterial({
+            color: 0x25344c,
+            roughness: 0.95,
+          }),
+          soil: new THREE.MeshStandardMaterial({
+            color: 0x4a3a28,
+            roughness: 0.95,
+          }),
+          stone: new THREE.MeshStandardMaterial({
+            color: 0x7c8798,
+            roughness: 0.85,
+          }),
+        };
+
+        // Kotak dengan titik DASAR di y=baseY (memudahkan menyusun furniture).
+        function themeBox(w, h, d, mat, x, baseY, z, ry) {
+          const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+          m.position.set(x, baseY + h / 2, z);
+          if (ry) m.rotation.y = ry;
+          return m;
+        }
+
+        function markPlaceable(m) {
+          m.userData.placeable = true;
+          return m;
+        }
+
+        // Meja serbaguna: permukaan atas (placeable) + 4 kaki.
+        function makeTable(w, d, legH, mat, x, z) {
+          const g = new THREE.Group();
+          g.add(markPlaceable(themeBox(w, 0.05, d, mat, 0, legH, 0)));
+          const lx = w / 2 - 0.08;
+          const lz = d / 2 - 0.08;
+          [
+            [-lx, -lz],
+            [lx, -lz],
+            [-lx, lz],
+            [lx, lz],
+          ].forEach(([px, pz]) =>
+            g.add(
+              themeBox(0.07, legH, 0.07, themeMaterials.woodDark, px, 0, pz),
+            ),
+          );
+          g.position.set(x, 0, z);
+          return g;
+        }
+
+        // Kursi: dudukan (placeable) + sandaran + 4 kaki. Sandaran di -Z.
+        function makeChair(x, z, ry, seatMat) {
+          const g = new THREE.Group();
+          g.add(markPlaceable(themeBox(0.44, 0.05, 0.44, seatMat, 0, 0.43, 0)));
+          g.add(themeBox(0.44, 0.5, 0.05, seatMat, 0, 0.48, -0.2));
+          [
+            [-0.19, -0.19],
+            [0.19, -0.19],
+            [-0.19, 0.19],
+            [0.19, 0.19],
+          ].forEach(([px, pz]) =>
+            g.add(
+              themeBox(0.04, 0.43, 0.04, themeMaterials.woodDark, px, 0, pz),
+            ),
+          );
+          g.position.set(x, 0, z);
+          if (ry) g.rotation.y = ry;
+          return g;
+        }
+
+        // Tanaman hias: pot + dedaunan (hiasan, bukan permukaan letak).
+        function makePlant(x, z, s) {
+          const g = new THREE.Group();
+          const pot = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.16, 0.12, 0.3, 14),
+            themeMaterials.pot,
+          );
+          pot.position.y = 0.15;
+          g.add(pot);
+          const leaf = new THREE.Mesh(
+            new THREE.SphereGeometry(0.26, 10, 8),
+            themeMaterials.plant,
+          );
+          leaf.position.y = 0.52;
+          leaf.scale.set(1, 1.3, 1);
+          g.add(leaf);
+          g.position.set(x, 0, z);
+          if (s) g.scale.setScalar(s);
+          return g;
+        }
+
+        // Papan tulis / whiteboard dinding.
+        function makeBoard(x, baseY, z, w, h) {
+          const g = new THREE.Group();
+          g.add(themeBox(w, h, 0.04, themeMaterials.white, 0, 0, 0));
+          g.add(themeBox(w + 0.08, 0.05, 0.07, themeMaterials.metal, 0, h, 0));
+          g.add(
+            themeBox(w + 0.08, 0.05, 0.07, themeMaterials.metal, 0, -0.05, 0),
+          );
+          g.position.set(x, baseY, z);
+          return g;
+        }
+
+        // Rak dengan 3 papan penyimpanan (semua papan placeable).
+        function makeShelf(x, z, ry) {
+          const g = new THREE.Group();
+          g.add(themeBox(0.05, 1.3, 0.36, themeMaterials.woodDark, -0.5, 0, 0));
+          g.add(themeBox(0.05, 1.3, 0.36, themeMaterials.woodDark, 0.5, 0, 0));
+          [0, 0.45, 0.85, 1.25].forEach((y) => {
+            const board = themeBox(
+              1.0,
+              0.04,
+              0.36,
+              themeMaterials.wood,
+              0,
+              y,
+              0,
+            );
+            if (y > 0) markPlaceable(board);
+            g.add(board);
+          });
+          g.position.set(x, 0, z);
+          if (ry) g.rotation.y = ry;
+          return g;
+        }
+
+        // Sofa: dudukan panjang (placeable) + sandaran + armrest.
+        function makeSofa(x, z, ry) {
+          const g = new THREE.Group();
+          g.add(themeBox(1.9, 0.4, 0.85, themeMaterials.fabric, 0, 0.12, 0));
+          g.add(
+            themeBox(1.9, 0.55, 0.2, themeMaterials.fabricDark, 0, 0.32, -0.33),
+          );
+          g.add(
+            themeBox(0.22, 0.56, 0.8, themeMaterials.fabricDark, -0.85, 0.1, 0),
+          );
+          g.add(
+            themeBox(0.22, 0.56, 0.8, themeMaterials.fabricDark, 0.85, 0.1, 0),
+          );
+          g.add(
+            markPlaceable(
+              themeBox(1.42, 0.06, 0.6, themeMaterials.fabric, 0, 0.52, 0.04),
+            ),
+          );
+          [
+            [-0.82, -0.34],
+            [0.82, -0.34],
+            [-0.82, 0.34],
+            [0.82, 0.34],
+          ].forEach(([px, pz]) =>
+            g.add(
+              themeBox(0.06, 0.12, 0.06, themeMaterials.woodDark, px, 0, pz),
+            ),
+          );
+          g.position.set(x, 0, z);
+          if (ry) g.rotation.y = ry;
+          return g;
+        }
+
+        // ---- TEMA 1: RUANG MEETING -------------------------------
+        // Meja rapat besar + 6 kursi + whiteboard + karpet + tanaman.
+        function buildMeetingRoom(g) {
+          g.add(
+            markPlaceable(
+              themeBox(3.8, 0.016, 2.8, themeMaterials.rug, 0, 0, -2.3),
+            ),
+          );
+          g.add(makeTable(2.3, 1.15, 0.72, themeMaterials.wood, 0, -2.3));
+          g.add(makeChair(-0.62, -1.62, Math.PI, themeMaterials.fabric));
+          g.add(makeChair(0.62, -1.62, Math.PI, themeMaterials.fabric));
+          g.add(makeChair(-0.62, -2.98, 0, themeMaterials.fabric));
+          g.add(makeChair(0.62, -2.98, 0, themeMaterials.fabric));
+          g.add(makeChair(-1.52, -2.3, Math.PI / 2, themeMaterials.fabric));
+          g.add(makeChair(1.52, -2.3, -Math.PI / 2, themeMaterials.fabric));
+          g.add(makeBoard(0, 1.0, -4.88, 2.4, 1.15));
+          g.add(makePlant(-3.9, -4.4));
+          g.add(makePlant(3.9, -4.4));
+        }
+
+        // ---- TEMA 2: RUANG KELAS ---------------------------------
+        // Meja guru + papan tulis + 6 meja siswa berbaris + kursi.
+        function buildClassroom(g) {
+          g.add(makeTable(1.5, 0.7, 0.72, themeMaterials.wood, 0, -3.9));
+          g.add(makeChair(0, -3.15, Math.PI, themeMaterials.fabric));
+          g.add(makeBoard(0, 0.95, -4.88, 3.2, 1.2));
+          [-1.7, 0, 1.7].forEach((x) => {
+            [-1.25, -2.35].forEach((z) => {
+              g.add(makeTable(0.85, 0.55, 0.71, themeMaterials.wood, x, z));
+              g.add(makeChair(x, z + 0.62, Math.PI, themeMaterials.fabric));
+            });
+          });
+          g.add(makePlant(-4.1, -0.6));
+          g.add(makePlant(4.1, -0.6));
+        }
+
+        // ---- TEMA 3: RUANG TAMU ----------------------------------
+        // Sofa + meja kopi + kabinet TV + rak + kursi santai.
+        function buildLounge(g) {
+          g.add(
+            markPlaceable(
+              themeBox(3.6, 0.016, 2.9, themeMaterials.rug, 0, 0, -2.1),
+            ),
+          );
+          g.add(makeSofa(0, -3.3, 0));
+          g.add(makeTable(1.05, 0.55, 0.4, themeMaterials.wood, 0, -1.95));
+          g.add(makeTable(1.5, 0.42, 0.5, themeMaterials.woodDark, 0, -0.55));
+          g.add(themeBox(0.3, 0.05, 0.3, themeMaterials.metal, 0, 0.55, -0.55));
+          g.add(
+            themeBox(1.15, 0.68, 0.05, themeMaterials.screen, 0, 0.6, -0.55),
+          );
+          g.add(makeShelf(-3.3, -3.5, 0));
+          g.add(makePlant(3.5, -3.9));
+          g.add(makeChair(2.1, -2.6, -Math.PI / 3, themeMaterials.fabric));
+        }
+
+        // ---- TEMA 4: TAMAN KECIL ---------------------------------
+        // Bangku + meja piknik + pot tanam + pijakan batu + semak.
+        function buildGarden(g) {
+          const bench = new THREE.Group();
+          bench.add(
+            markPlaceable(
+              themeBox(1.6, 0.05, 0.42, themeMaterials.wood, 0, 0.42, 0),
+            ),
+          );
+          bench.add(
+            themeBox(1.6, 0.45, 0.05, themeMaterials.wood, 0, 0.47, -0.19),
+          );
+          [
+            [-0.7, -0.16],
+            [0.7, -0.16],
+            [-0.7, 0.16],
+            [0.7, 0.16],
+          ].forEach(([px, pz]) =>
+            bench.add(
+              themeBox(0.08, 0.42, 0.08, themeMaterials.metal, px, 0, pz),
+            ),
+          );
+          bench.position.set(0, 0, -3.5);
+          g.add(bench);
+          g.add(makeTable(1.5, 0.8, 0.68, themeMaterials.wood, 0, -1.9));
+          [-2.2, 2.2].forEach((x) => {
+            g.add(
+              themeBox(0.9, 0.42, 0.55, themeMaterials.woodDark, x, 0, -2.7),
+            );
+            g.add(
+              markPlaceable(
+                themeBox(0.84, 0.06, 0.5, themeMaterials.soil, x, 0.42, -2.7),
+              ),
+            );
+          });
+          [-3.6, -2.4, -1.2, 0].forEach((z, i) =>
+            g.add(
+              markPlaceable(
+                themeBox(
+                  0.55,
+                  0.03,
+                  0.55,
+                  themeMaterials.stone,
+                  i % 2 ? 0.35 : -0.35,
+                  0,
+                  z,
+                ),
+              ),
+            ),
+          );
+          [
+            [-3.9, -4.3],
+            [3.9, -4.3],
+            [3.7, -1.0],
+            [-3.7, -1.0],
+          ].forEach(([x, z]) => {
+            const bush = new THREE.Mesh(
+              new THREE.SphereGeometry(0.4, 10, 8),
+              themeMaterials.plant,
+            );
+            bush.position.set(x, 0.28, z);
+            bush.scale.set(1.2, 0.75, 1.2);
+            g.add(bush);
+          });
+        }
+
+        const THEME_BUILDERS = {
+          meeting: buildMeetingRoom,
+          kelas: buildClassroom,
+          tamu: buildLounge,
+          taman: buildGarden,
+          kosong: null,
+        };
+        const THEME_LABELS = {
+          meeting: "Ruang Meeting",
+          kelas: "Ruang Kelas",
+          tamu: "Ruang Tamu",
+          taman: "Taman Kecil",
+          kosong: "Tanpa Tema",
+        };
+        let activeTheme = "taman";
+
+        // Ganti tema: buang furniture lama (geometri dibuang, material
+        // dipakai bersama), lalu bangun yang baru secara prosedural.
+        function applyTheme(id, silent) {
+          while (themeRoot.children.length) {
+            const child = themeRoot.children.pop();
+            child.traverse((o) => {
+              if (o.isMesh) o.geometry.dispose();
+            });
+          }
+          activeTheme = id;
+          const builder = THEME_BUILDERS[id];
+          if (builder) builder(themeRoot);
+          document.querySelectorAll(".theme-btn").forEach((b) => {
+            b.classList.toggle("active", b.dataset.theme === id);
+          });
+          if (!silent) {
+            setStatus(
+              "Tema ruangan: " +
+                THEME_LABELS[id] +
+                (builder
+                  ? " — arahkan reticle ke meja/kursi/permukaan untuk meletakkan model DI ATASNYA."
+                  : " — furniture dikosongkan, hanya lingkungan ARVR murni."),
+            );
+          }
+        }
+        applyTheme("taman", true);
+
+        // ============================================================
+        // RETICLE (penanda lantai dari hit-test)
+        // ============================================================
+        const reticle = new THREE.Mesh(
+          new THREE.RingGeometry(0.075, 0.105, 40).rotateX(-Math.PI / 2),
+          new THREE.MeshBasicMaterial({
+            color: 0xffffff,
+            side: THREE.DoubleSide,
+          }),
+        );
+        reticle.matrixAutoUpdate = false;
+        reticle.visible = false;
+        reticle.frustumCulled = false;
+        worldRoot.add(reticle);
+
+        // Tiang penanda di titik spawn (mode lantai): membuat reticle POV
+        // tetap terlihat walau jaraknya jauh atau tertutup model. Ditaruh
+        // di worldRoot — bukan child reticle — agar tetap TEGAK terhadap
+        // lantai saat reticle melayang dan berputar menghadap kamera.
+        const spawnBeam = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.022, 0.022, 0.8, 10),
+          new THREE.MeshBasicMaterial({
+            color: 0xffffff,
+            transparent: true,
+            opacity: 0.45,
+            depthWrite: false,
+          }),
+        );
+        spawnBeam.position.y = 0.4;
+        spawnBeam.frustumCulled = false;
+        spawnBeam.visible = false;
+        worldRoot.add(spawnBeam);
+
+        // Mode reticle NAIK (pengguna mendongak): garis vertikal dari
+        // reticle melayang turun ke lantai + titik proyeksi di lantai,
+        // supaya posisi udara tetap terbaca terhadap ruangan.
+        const dropLine = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.013, 0.013, 1, 8),
+          new THREE.MeshBasicMaterial({
+            color: 0xffffff,
+            transparent: true,
+            opacity: 0.5,
+            depthWrite: false,
+          }),
+        );
+        dropLine.frustumCulled = false;
+        dropLine.visible = false;
+        worldRoot.add(dropLine);
+
+        const dropDot = new THREE.Mesh(
+          new THREE.RingGeometry(0.05, 0.085, 32).rotateX(-Math.PI / 2),
+          new THREE.MeshBasicMaterial({
+            color: 0xffffff,
+            transparent: true,
+            opacity: 0.5,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+          }),
+        );
+        dropDot.frustumCulled = false;
+        dropDot.visible = false;
+        worldRoot.add(dropDot);
+
+        // Reticle kedua: penunjuk ARAH GERAK. Muncul hanya saat kamera
+        // berjalan (WASD / panah / stick / D-pad / joystick), warnanya biru,
+        // dan hanya menandai tujuan langkah — BUKAN tempat spawn model.
+        const moveMat = new THREE.MeshBasicMaterial({
+          color: 0x38bdf8,
+          transparent: true,
+          opacity: 0,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const moveReticle = new THREE.Group();
+        const mrRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.34, 0.42, 48).rotateX(-Math.PI / 2),
+          moveMat,
+        );
+        mrRing.position.y = 0.012;
+        moveReticle.add(mrRing);
+        const mrArrow = new THREE.Mesh(
+          new THREE.ConeGeometry(0.075, 0.19, 4).rotateX(Math.PI / 2),
+          moveMat,
+        );
+        mrArrow.position.set(0, 0.03, 0.3);
+        moveReticle.add(mrArrow);
+        moveReticle.visible = false;
+        moveReticle.frustumCulled = false;
+        worldRoot.add(moveReticle);
+
+        // ============================================================
+        // AUDIO LISTENER (menempel pada kamera)
+        // ============================================================
+        const audioListener = new THREE.AudioListener();
+        camera.add(audioListener);
+        let audioEnabled = true;
+
+        // Bufer nada lembut (tanpa file eksternal)
+        function buildToneBuffer(context, baseFreq) {
+          const rate = context.sampleRate;
+          const dur = 2.2;
+          const buffer = context.createBuffer(1, Math.floor(rate * dur), rate);
+          const data = buffer.getChannelData(0);
+          for (let i = 0; i < data.length; i++) {
+            const t = i / rate;
+            const env = Math.max(0, Math.min(1, t / 0.12, (dur - t) / 0.3));
+            data[i] =
+              (Math.sin(2 * Math.PI * baseFreq * t) * 0.5 +
+                Math.sin(2 * Math.PI * baseFreq * 1.5 * t) * 0.22 +
+                Math.sin(2 * Math.PI * baseFreq * 2.02 * t) * 0.1) *
+              env;
+          }
+          return buffer;
+        }
+        // CAPSTONE: sumber Positional Audio 3D — satu nada per model
+        // (220/330/440 Hz), dibangkitkan prosedural tanpa file eksternal.
+        const toneBuffers = [
+          buildToneBuffer(audioListener.context, 220),
+          buildToneBuffer(audioListener.context, 330),
+          buildToneBuffer(audioListener.context, 440),
+        ];
+
+        // ============================================================
+        // KONTROLER XR
+        // ============================================================
+        const controllers = [];
+        // Catatan: model kontroler (grip) sengaja TIDAK dirender. Di mode
+        // emulator, XRControllerModelFactory menampilkan model kontroler
+        // berisi panah sumbu (X merah / Y hijau / Z biru), kerucut, dan
+        // bola yang membuat layar penuh. Input tidak bergantung pada model
+        // itu — stick, trigger, dan garis sinar tipis tetap berfungsi.
+
+        // ============================================================
+        // TOMBOL HUD HARUS BISA DIKLIK DI SEMUA MODE (emulator &
+        // smartphone). Dua lapisan penjaga supaya menekan tombol tidak
+        // sengaja menaruh model:
+        //  1) beforexrselect — di smartphone (DOM Overlay), sentuhan pada
+        //     HUD tidak diteruskan menjadi event "select" XR; mengetuk
+        //     tombol/joystick hanya memicu aksi tombolnya sendiri.
+        //  2) Penjaga waktu — di emulator desktop yang tidak meneruskan
+        //     DOM Overlay, klik mouse pada tombol bisa ikut memicu
+        //     trigger kontroler emulated; interaksi kontrol HUD menahan
+        //     penempatan via trigger selama +-0,3 detik.
+        // ============================================================
+        let lastHudPointerAt = -1e9;
+        function noteHudPointer(e) {
+          const t = e.target;
+          if (!(t instanceof Element)) return;
+          if (
+            t.closest("button") ||
+            t.closest(".panel") ||
+            t.closest("#joystick") ||
+            t.closest("#lookpad") ||
+            t.closest("#dpad") ||
+            t.closest("#perf-wrap")
+          ) {
+            lastHudPointerAt = performance.now();
+          }
+        }
+        document.addEventListener("pointerdown", noteHudPointer, true);
+        document.addEventListener("click", noteHudPointer, true);
+        hud.addEventListener("beforexrselect", (e) => e.preventDefault());
+
+        for (let i = 0; i < 2; i++) {
+          const c = renderer.xr.getController(i);
+          c.userData.index = i;
+          c.addEventListener("selectstart", () => {
+            c.userData.pressed = true;
+          });
+          c.addEventListener("selectend", () => {
+            c.userData.pressed = false;
+          });
+          c.addEventListener("select", () => {
+            // Abaikan select yang sebenarnya dipicu klik tombol/stick HUD.
+            if (performance.now() - lastHudPointerAt < 280) return;
+            placeSelectedModel("controller");
+          });
+          scene.add(c);
+          controllers.push(c);
+
+          // Garis sinar tipis sebagai penunjuk arah aim kontroler
+          const line = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints([
+              new THREE.Vector3(0, 0, 0),
+              new THREE.Vector3(0, 0, -1),
+            ]),
+            new THREE.LineBasicMaterial({
+              color: 0xffffff,
+              transparent: true,
+              opacity: 0.6,
+            }),
+          );
+          line.scale.z = 0.4;
+          c.add(line);
+        }
+
+        // ============================================================
+        // HUD DALAM DUNIA (untuk sesi AR/VR)
+        // Panel tombol panah (maju/mundur/kiri/kanan) dan panel tombol
+        // putar yang tadinya melayang menempel di kamera sudah DIHAPUS
+        // supaya tampilan emulator bersih. Semua fungsinya tetap berjalan
+        // lewat keyboard (W/A/S/D atau panah = jalan), stick kontroler
+        // (kiri = jalan, kanan = pandang/putar), D-pad/joystick pada DOM
+        // overlay, dan trigger untuk meletakkan model. Yang tersisa hanya
+        // reticle POV kecil di tengah pandangan.
+        // ============================================================
+
+        // Reticle POV di tengah pandangan (selalu di tengah layar).
+        const povReticle = new THREE.Group();
+        const povRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.019, 0.026, 40),
+          new THREE.MeshBasicMaterial({
+            color: 0xffffff,
+            depthTest: false,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+          }),
+        );
+        const povDot = new THREE.Mesh(
+          new THREE.CircleGeometry(0.005, 20),
+          new THREE.MeshBasicMaterial({
+            color: 0xffffff,
+            depthTest: false,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+          }),
+        );
+        povRing.renderOrder = 1001;
+        povDot.renderOrder = 1002;
+        povReticle.add(povRing, povDot);
+        povReticle.position.set(0, 0, -0.9);
+        povReticle.visible = true;
+        camera.add(povReticle);
+
+        // ============================================================
+        // MODEL: LOAD + PLACEHOLDER
+        // ============================================================
+        const gltfLoader = new THREE.GLTFLoader();
+        const modelTemplates = new Array(CFG.models.length).fill(null);
+        const modelPromises = new Array(CFG.models.length).fill(null);
+        let activeModelIndex = 0;
+        let sessionActive = false;
+
+        // Bayangan lembut (tekstur radial) di bawah model: menyatukan
+        // objek — terutama yang melayang — dengan lantai ruangan.
+        function buildShadowBlob() {
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 128;
+          const ctx = canvas.getContext("2d");
+          const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+          g.addColorStop(0, "rgba(2,6,16,0.6)");
+          g.addColorStop(0.55, "rgba(2,6,16,0.3)");
+          g.addColorStop(1, "rgba(2,6,16,0)");
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, 128, 128);
+          const mesh = new THREE.Mesh(
+            new THREE.PlaneGeometry(0.62, 0.62).rotateX(-Math.PI / 2),
+            new THREE.MeshBasicMaterial({
+              map: new THREE.CanvasTexture(canvas),
+              transparent: true,
+              depthWrite: false,
+            }),
+          );
+          mesh.renderOrder = 2;
+          return mesh;
+        }
+
+        // POIN 5 TUGAS: kubus 20 cm (0,2 m) yang berotasi stabil di
+        // titik penempatannya. Dibuat prosedural supaya selalu tersedia
+        // tanpa file GLB. Origin di dasar kubus: berdiri rapi di lantai
+        // maupun di atas permukaan furnitur.
+        function buildCube20Template() {
+          const group = new THREE.Group();
+          const S = 0.2; // 20 cm = 0,2 meter (skala nyata)
+          const cube = new THREE.Mesh(
+            new THREE.BoxGeometry(S, S, S),
+            new THREE.MeshStandardMaterial({
+              color: 0x22c55e, // hijau daur ulang
+              roughness: 0.35,
+              metalness: 0.1,
+            }),
+          );
+          cube.position.y = S / 2;
+          group.add(cube);
+          // Tepi putih agar ukuran 20 cm terlihat jelas di AR.
+          const edges = new THREE.LineSegments(
+            new THREE.EdgesGeometry(cube.geometry),
+            new THREE.LineBasicMaterial({ color: 0xffffff }),
+          );
+          edges.position.y = S / 2;
+          group.add(edges);
+          group.userData.dimsText = "0.20 x 0.20 x 0.20 m (kubus demo)";
+          group.userData.animations = [];
+          group.userData.spin = true; // berotasi di render loop
+          return group;
+        }
+
+        function buildPlaceholder(label) {
+          const group = new THREE.Group();
+          const mat = new THREE.MeshStandardMaterial({
+            color: label === "Phoenix Bird" ? 0xf97316 : 0x38bdf8,
+            roughness: 0.35,
+            metalness: 0.15,
+          });
+          const body = new THREE.Mesh(
+            new THREE.TorusKnotGeometry(0.16, 0.055, 96, 12),
+            mat,
+          );
+          body.position.y = 0.26;
+          group.add(body);
+          const base = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.16, 0.2, 0.03, 32),
+            new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.8 }),
+          );
+          base.position.y = 0.015;
+          group.add(base);
+          group.userData.dimsText = "0.32 x 0.42 x 0.32 m (placeholder)";
+          group.userData.animations = [];
+          group.userData.placeholder = true;
+          return group;
+        }
+
+        function loadModel(index) {
+          if (modelTemplates[index])
+            return Promise.resolve(modelTemplates[index]);
+          if (modelPromises[index]) return modelPromises[index];
+
+          const cfg = CFG.models[index];
+
+          // POIN 5: kubus demo 20 cm dibangun prosedural (tanpa file
+          // GLB) sehingga selalu siap untuk penempatan.
+          if (cfg.special === "cube20") {
+            const template = buildCube20Template();
+            modelTemplates[index] = template;
+            modelPromises[index] = Promise.resolve(template);
+            return modelPromises[index];
+          }
+
+          // CAPSTONE: urutan pemuatan GLB = folder ./models/ -> CDN
+          // (jsDelivr) -> placeholder prosedural. Dengan cadangan CDN,
+          // demo HTTPS tetap berjalan walau folder models tidak ada.
+          const primary = CFG.modelBasePath + cfg.file;
+          const urls = cfg.cdn ? [primary, cfg.cdn] : [primary];
+
+          const tryLoad = (i) => {
+            if (i >= urls.length) {
+              const placeholder = buildPlaceholder(cfg.label);
+              modelTemplates[index] = placeholder;
+              lastError(
+                "GLB " +
+                  cfg.file +
+                  " gagal dimuat (lokal & CDN), memakai placeholder.",
+              );
+              return Promise.resolve(placeholder);
+            }
+            return loadTemplateUrl(index, cfg, urls[i]).catch(() =>
+              tryLoad(i + 1),
+            );
+          };
+
+          modelPromises[index] = tryLoad(0);
+          return modelPromises[index];
+        }
+
+        // Muat satu URL GLB menjadi template model.
+        function loadTemplateUrl(index, cfg, url) {
+          return new Promise((resolve, reject) => {
+            gltfLoader.load(
+              url,
+              (gltf) => {
+                const root = gltf.scene;
+                const template = new THREE.Group();
+                template.add(root);
+                template.updateMatrixWorld(true);
+
+                const rawSize = new THREE.Box3()
+                  .setFromObject(template)
+                  .getSize(new THREE.Vector3());
+                if (rawSize.y <= 0) {
+                  reject(
+                    new Error(cfg.file + " tidak memiliki geometri valid."),
+                  );
+                  return;
+                }
+
+                let scale = 1;
+                if (cfg.heightM) scale = cfg.heightM / rawSize.y;
+                else if (rawSize.y > 5 || rawSize.y < 0.02)
+                  scale = CFG.fallbackHeightM / rawSize.y;
+                root.scale.setScalar(scale);
+                template.updateMatrixWorld(true);
+
+                const box = new THREE.Box3().setFromObject(template);
+                const center = box.getCenter(new THREE.Vector3());
+                root.position.set(-center.x, -box.min.y, -center.z);
+                template.updateMatrixWorld(true);
+
+                template.traverse((o) => {
+                  if (o.isMesh) {
+                    o.frustumCulled = false; // model tidak boleh hilang mendadak
+                    if (o.material) o.material.side = THREE.FrontSide;
+                  }
+                });
+
+                const size = new THREE.Box3()
+                  .setFromObject(template)
+                  .getSize(new THREE.Vector3());
+                template.userData.animations = gltf.animations || [];
+                template.userData.dimsText =
+                  size.x.toFixed(2) +
+                  " x " +
+                  size.y.toFixed(2) +
+                  " x " +
+                  size.z.toFixed(2) +
+                  " m";
+                modelTemplates[index] = template;
+                resolve(template);
+              },
+              (xhr) => {
+                if (!sessionActive && xhr.total) {
+                  setStatus(
+                    "Memuat " +
+                      cfg.label +
+                      " (" +
+                      Math.round((xhr.loaded / xhr.total) * 100) +
+                      "%)",
+                  );
+                }
+              },
+              (err) => {
+                console.warn("Gagal memuat " + url, err);
+                reject(err);
+              },
+            );
+          });
+        }
+
+        CFG.models.forEach((_, i) => {
+          loadModel(i).then(() => {
+            if (!sessionActive && modelTemplates.every(Boolean)) {
+              const ph = modelTemplates.filter(
+                (t) => t && t.userData && t.userData.placeholder,
+              ).length;
+              setStatus(
+                ph
+                  ? "Siap (" +
+                      ph +
+                      " model memakai placeholder — cek folder ./models/)."
+                  : "Siap. Semua model GLB berhasil dimuat.",
+              );
+            }
+          });
+        });
+
+        // ============================================================
+        // PEMILIHAN MODEL
+        // ============================================================
+        function selectModel(index) {
+          activeModelIndex = index;
+          document
+            .querySelectorAll(".model-btn[data-model]")
+            .forEach((button) => {
+              button.classList.toggle(
+                "active",
+                Number(button.dataset.model) === index,
+              );
+            });
+          const label = CFG.models[index].label;
+          setStatus(
+            modelTemplates[index]
+              ? label + " dipilih."
+              : label + " sedang dimuat.",
+          );
+        }
+        document
+          .querySelectorAll(".model-btn[data-model]")
+          .forEach((button) => {
+            button.addEventListener("click", (e) => {
+              e.stopPropagation();
+              selectModel(Number(button.dataset.model));
+            });
+          });
+
+        // Tombol tema ruangan: ganti furniture ARVR secara live (bisa
+        // juga lewat tombol keyboard 3-7 saat sesi berjalan).
+        document.querySelectorAll(".theme-btn").forEach((button) => {
+          button.addEventListener("click", (e) => {
+            e.stopPropagation();
+            applyTheme(button.dataset.theme);
+          });
+        });
+
+        // ============================================================
+        // PENEMPATAN & PENGHAPUSAN
+        // Model disimpan langsung di scene (world space) dan tidak pernah
+        // di-parent ke kamera, sehingga tetap di titik spawn-nya.
+        // ============================================================
+        const placedObjects = [];
+        const mixers = [];
+        const _v1 = new THREE.Vector3();
+        const _v2 = new THREE.Vector3();
+        const _q1 = new THREE.Quaternion();
+
+        // Posisi & arah kepala selalu diambil dari kamera (yang sudah
+        // mencakup perpindahan rig), bukan dari pose mentah XR — supaya
+        // penempatan tetap benar setelah pengguna berjalan.
+        function headWorldPosition(target) {
+          camera.updateWorldMatrix(true, false);
+          return camera.getWorldPosition(target);
+        }
+
+        function headForward(target) {
+          camera.updateWorldMatrix(true, false);
+          camera.getWorldDirection(target);
+          target.y = 0;
+          if (target.lengthSq() < 1e-6) target.set(0, 0, -1);
+          return target.normalize();
+        }
+
+        function getPlacementTarget() {
+          worldRoot.updateMatrixWorld(true);
+          const head = headWorldPosition(_v1).clone();
+          let position;
+          let fromReticle = false;
+
+          if (aimValid) {
+            // Posisi reticle tersimpan di ruang worldRoot; ubah ke dunia.
+            // Bisa di lantai (y≈0) atau MELAYANG di udara (y>0 saat
+            // pengguna mendongak — reticle mengikuti arah pandang).
+            position = worldRoot.localToWorld(
+              new THREE.Vector3().setFromMatrixPosition(reticle.matrix),
+            );
+            fromReticle = true;
+          } else {
+            // Cadangan: titik di depan mata mengikuti arah pandang penuh,
+            // termasuk komponen ke atas (mendongak = model melayang).
+            camera.updateWorldMatrix(true, false);
+            const gaze = new THREE.Vector3();
+            camera.getWorldDirection(gaze);
+            if (gaze.lengthSq() < 1e-6) gaze.set(0, 0, -1);
+            gaze.normalize();
+            position = head
+              .clone()
+              .addScaledVector(gaze, CFG.fallbackDistanceM);
+            // Lantai dunia = tinggi worldRoot (bisa di bawah 0 pada
+            // reference space "local" yang origin-nya di ketinggian mata).
+            if (gaze.y <= 0.08) position.y = worldRoot.position.y;
+          }
+          const onSurface = aimMode === "surface" && fromReticle;
+          const air = !onSurface && position.y > worldRoot.position.y + 0.05;
+
+          // Batasi jarak agar model tidak mendarat terlalu jauh/dekat.
+          // Tinggi model melayang dipertahankan (tidak dipaksa turun).
+          // DI ATAS FURNITUR jarak TIDAK dijepret — titik tepat pada
+          // permukaan yang dikenai sinar pandang, supaya model benar-benar
+          // berdiri di atas meja/rak (tidak "menggantung" di 2,6 m).
+          if (!onSurface) {
+            const flat = new THREE.Vector3(
+              position.x - head.x,
+              0,
+              position.z - head.z,
+            );
+            let dist = flat.length();
+            if (dist < 0.001) {
+              flat.set(0, 0, -1);
+              dist = 1;
+            }
+            const maxDist = Math.min(CFG.maxPlaceDistance, 2.6);
+            if (dist > maxDist) {
+              flat.setLength(maxDist);
+              position.set(head.x + flat.x, position.y, head.z + flat.z);
+            } else if (dist < CFG.minPlaceDistance) {
+              flat.setLength(CFG.minPlaceDistance);
+              position.set(head.x + flat.x, position.y, head.z + flat.z);
+            }
+          }
+
+          // Jepit di dalam taman: pagar x/z DAN tinggi ruangan y, lalu
+          // dorong keluar dari kaki batu besar — model di rumput turun
+          // bersentuhan dengan sisi batu, bukan menembus batu. Model yang
+          // diletakkan di atas permukaan (batu/meja) tidak didorong.
+          const lim = HALF_ROOM - 0.55;
+          const yMax = ROOM_HEIGHT - 0.5;
+          const localPos = worldRoot.worldToLocal(position.clone());
+          localPos.x = Math.max(-lim, Math.min(lim, localPos.x));
+          localPos.z = Math.max(-lim, Math.min(lim, localPos.z));
+          if (!onSurface) pushOutOfRocks(localPos);
+          localPos.y = Math.max(0, Math.min(yMax, localPos.y));
+          position.copy(worldRoot.localToWorld(localPos));
+          return { position, fromReticle, head, air, onSurface };
+        }
+
+        // SkeletonUtils hanya ada bila skripnya berhasil dimuat dari CDN.
+        // Tanpa itu, clone biasa masih cukup (model tanpa skinning).
+        function cloneTemplate(template) {
+          try {
+            if (
+              THREE.SkeletonUtils &&
+              typeof THREE.SkeletonUtils.clone === "function"
+            ) {
+              return THREE.SkeletonUtils.clone(template);
+            }
+          } catch (err) {
+            lastError("SkeletonUtils gagal, memakai clone biasa.");
+          }
+          return template.clone(true);
+        }
+
+        function placeSelectedModel(source) {
+          if (!sessionActive && !fallbackMode) {
+            setStatus("Mulai sesi terlebih dahulu.");
+            return;
+          }
+          const index = activeModelIndex;
+          const label = CFG.models[index].label;
+          const template = modelTemplates[index];
+          if (!template) {
+            setStatus(label + " belum siap, tunggu sebentar.");
+            return;
+          }
+
+          const { position, fromReticle, head, air, onSurface } =
+            getPlacementTarget();
+          const instance = cloneTemplate(template);
+          instance.traverse((o) => {
+            if (o.isMesh) o.frustumCulled = false;
+          });
+
+          const root = new THREE.Group();
+          root.add(instance);
+          root.position.copy(worldRoot.worldToLocal(position.clone()));
+          // Hadapkan model ke pengguna
+          root.rotation.y =
+            Math.atan2(head.x - position.x, head.z - position.z) -
+            worldRoot.rotation.y;
+
+          // Blob bayangan lembut di lantai (proyeksi model), menyatukan
+          // model melayang dengan ruangan.
+          const shadow = buildShadowBlob();
+          // Lantai/udara: bayangan diproyeksikan ke lantai. Di atas
+          // furnitur: bayangan menempel di permukaan (bayangan kontak).
+          shadow.position.y = onSurface ? 0.008 : 0.012 - root.position.y;
+          root.add(shadow);
+
+          // Animasi spawn: scaling 0 -> 1 + fade-in opacity (diproses di
+          // render loop, sama untuk mode Emulator, Smartphone, dan 3D).
+          // Material di-clone per objek agar fade tidak memengaruhi template
+          // dan objek lain.
+          root.scale.setScalar(0.0001);
+          const fadeMats = [];
+          root.traverse((o) => {
+            if (!o.isMesh || !o.material) return;
+            const isArr = Array.isArray(o.material);
+            const cloned = (isArr ? o.material : [o.material]).map((m) => {
+              const c = m.clone();
+              fadeMats.push({
+                mat: c,
+                opacity: m.opacity,
+                transparent: m.transparent,
+              });
+              c.transparent = true;
+              c.opacity = 0;
+              return c;
+            });
+            o.material = isArr ? cloned : cloned[0];
+          });
+          worldRoot.add(root);
+
+          // Audio posisional HRTF terikat pada objek
+          let sound = null;
+          if (audioEnabled) {
+            sound = new THREE.PositionalAudio(audioListener);
+            sound.setBuffer(toneBuffers[index % toneBuffers.length]);
+            sound.setDistanceModel("inverse");
+            sound.setRefDistance(0.9);
+            sound.setRolloffFactor(1.4);
+            sound.setMaxDistance(9);
+            sound.setVolume(0.22);
+            sound.setLoop(true);
+            if (sound.panner) sound.panner.panningModel = "HRTF";
+            root.add(sound);
+            try {
+              sound.play();
+            } catch (err) {
+              lastError("Audio belum bisa diputar: " + err.message);
+            }
+          }
+
+          let mixer = null;
+          const clips = template.userData.animations || [];
+          if (clips.length && THREE.AnimationMixer) {
+            mixer = new THREE.AnimationMixer(instance);
+            mixer.clipAction(clips[0]).play();
+            mixers.push(mixer);
+          }
+
+          placedObjects.push({
+            root,
+            sound,
+            mixer,
+            label,
+            index,
+            spin: !!template.userData.spin,
+            spawnT: 0,
+            fadeMats,
+          });
+          updateObjectCount();
+
+          const posText = `x=${position.x.toFixed(2)}, y=${position.y.toFixed(2)}, z=${position.z.toFixed(2)}`;
+          const onRock = onSurface && surfaceIsRock;
+          setStatus(
+            `${label} diletakkan ${
+              onRock
+                ? "DI ATAS BATU BESAR taman (bersentuhan dengan puncak batu)"
+                : onSurface
+                  ? "DI ATAS permukaan furnitur tema"
+                  : air
+                    ? "MELAYANG mengikuti reticle ke atas"
+                    : fromReticle
+                      ? "di titik reticle"
+                      : "di depan kamera"
+            } ` +
+              `(${posText}); ukuran ${template.userData.dimsText}. Total objek: ${placedObjects.length}.`,
+          );
+        }
+
+        // Hapus satu objek tertentu
+        function removePlacedObject(item) {
+          if (!item) return;
+          if (item.sound) {
+            try {
+              if (item.sound.isPlaying) item.sound.stop();
+              if (item.sound.parent) item.sound.parent.remove(item.sound);
+            } catch (err) {
+              /* abaikan */
+            }
+          }
+          if (item.mixer) {
+            item.mixer.stopAllAction();
+            const mi = mixers.indexOf(item.mixer);
+            if (mi !== -1) mixers.splice(mi, 1);
+          }
+          if (item.fadeMats) {
+            for (const f of item.fadeMats) f.mat.dispose();
+          }
+          if (item.root.parent) item.root.parent.remove(item.root);
+          const idx = placedObjects.indexOf(item);
+          if (idx !== -1) placedObjects.splice(idx, 1);
+          updateObjectCount();
+        }
+
+        // Hapus objek yang terakhir diletakkan
+        function removeLastPlacedObject() {
+          const item = placedObjects[placedObjects.length - 1];
+          if (!item) {
+            setStatus("Tidak ada model yang bisa dihapus.");
+            return;
+          }
+          const label = item.label;
+          removePlacedObject(item);
+          setStatus(
+            `${label} terakhir dihapus. Total objek: ${placedObjects.length}.`,
+          );
+        }
+
+        function clearAllObjects() {
+          for (const item of [...placedObjects]) removePlacedObject(item);
+          setStatus("Semua model dan sumber audio dibersihkan.");
+        }
+
+        function updateObjectCount() {
+          $("obj-count").textContent = String(placedObjects.length);
+        }
+
+        $("place-btn").addEventListener("click", (e) => {
+          e.stopPropagation();
+          placeSelectedModel("button");
+        });
+        $("undo-btn").addEventListener("click", (e) => {
+          e.stopPropagation();
+          removeLastPlacedObject();
+        });
+        $("clear-btn").addEventListener("click", (e) => {
+          e.stopPropagation();
+          clearAllObjects();
+        });
+
+        // ============================================================
+        // GERAK POV: keyboard, stick kontroler, sentuh
+        // ============================================================
+        const moveKeys = new Set();
+        let running = false; // Shift
+        let runToggle = false; // tombol Lari di UI
+        let controllerMode = true;
+        let audioOn = true;
+        let turnLatch = false;
+
+        // Tinggi mata POV terhadap lantai (meter). Bisa diatur tombol Tinggi + / -.
+        let eyeHeight = 1.6;
+        let baseHeight = 0; // offset rig XR supaya mata tepat eyeHeight di atas lantai
+        let heightCalibrated = false;
+
+        const KEY_MAP = {
+          KeyW: "w",
+          KeyA: "a",
+          KeyS: "s",
+          KeyD: "d",
+          ArrowUp: "w",
+          ArrowLeft: "a",
+          ArrowDown: "s",
+          ArrowRight: "d",
+          KeyI: "w",
+          KeyJ: "a",
+          KeyK: "s",
+          KeyL: "d",
+        };
+
+        function keyToDir(event) {
+          const byCode = KEY_MAP[event.code];
+          if (byCode) return byCode;
+          // Cadangan kalau event.code tidak tersedia (layout/browser lain).
+          switch ((event.key || "").toLowerCase()) {
+            case "w":
+            case "arrowup":
+              return "w";
+            case "s":
+            case "arrowdown":
+              return "s";
+            case "a":
+            case "arrowleft":
+              return "a";
+            case "d":
+            case "arrowright":
+              return "d";
+            default:
+              return "";
+          }
+        }
+
+        // Catat tombol terakhir untuk panel Diagnostik (membantu memastikan
+        // apakah keyboard benar-benar sampai ke halaman di emulator).
+        let lastKeySeen = "";
+        let lastKeyValue = "";
+        let keyEventCount = 0;
+        let pointerEventCount = 0;
+        function noteKey(event) {
+          keyEventCount++;
+          const t = event.code || event.key || "?";
+          if (lastKeySeen !== t) {
+            lastKeySeen = t;
+            lastKeyValue = event.key || "";
+            renderDiag();
+          }
+        }
+
+        const _vel = new THREE.Vector3();
+
+        function applyMovement(dt, moveX, moveZ) {
+          // moveZ: +1 maju, moveX: +1 kanan (relatif arah pandang)
+          const speed = running || runToggle ? CFG.runSpeed : CFG.moveSpeed;
+          const target = new THREE.Vector3();
+
+          if (moveX !== 0 || moveZ !== 0) {
+            const fwd = headForward(_v1).clone();
+            const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
+            const dir = new THREE.Vector3()
+              .addScaledVector(fwd, moveZ)
+              .addScaledVector(right, moveX);
+            if (dir.lengthSq() > 1e-6)
+              target.copy(dir.normalize()).multiplyScalar(speed);
+          }
+
+          // Akselerasi halus: kamera tidak meloncat saat tombol ditekan sebentar.
+          const k = 1 - Math.exp(-9 * dt);
+          _vel.lerp(target, k);
+          if (_vel.lengthSq() < 1e-6) {
+            _vel.set(0, 0, 0);
+            return false;
+          }
+
+          let step = _vel.length() * dt;
+          if (step > CFG.maxStepPerFrame) step = CFG.maxStepPerFrame;
+          const dirN = _vel.clone().normalize();
+          if (sessionActive && !fallbackMode) {
+            // Kamera XR dikendalikan headset, jadi yang digeser adalah dunia.
+            worldRoot.position.addScaledVector(dirN, -step);
+          } else {
+            rig.position.addScaledVector(dirN, step);
+          }
+          return true;
+        }
+
+        function keyboardMovement(dt) {
+          if (moveKeys.size === 0) return false;
+          let x = 0;
+          let z = 0;
+          if (moveKeys.has("w")) z += 1;
+          if (moveKeys.has("s")) z -= 1;
+          if (moveKeys.has("d")) x += 1;
+          if (moveKeys.has("a")) x -= 1;
+          return applyMovement(dt, x, z);
+        }
+
+        function readStick(inputSource) {
+          const gp = inputSource && inputSource.gamepad;
+          if (!gp || !gp.axes) return null;
+          const a = gp.axes;
+          // xr-standard memakai axes[2]/[3]; sebagian emulator memakai [0]/[1].
+          // Ambil pasangan yang benar-benar bergerak supaya keduanya terbaca.
+          let x = a[2] || 0;
+          let y = a[3] || 0;
+          if (Math.abs(x) < 0.05 && Math.abs(y) < 0.05) {
+            x = a[0] || 0;
+            y = a[1] || 0;
+          }
+          if (Math.abs(x) < CFG.deadzone) x = 0;
+          if (Math.abs(y) < CFG.deadzone) y = 0;
+          return { x, y };
+        }
+
+        function controllerMovement(dt) {
+          const session = renderer.xr.getSession();
+          if (!session || !controllerMode)
+            return { moved: false, turned: false };
+          let moved = false;
+          let turned = false;
+
+          for (const src of session.inputSources) {
+            if (src.handedness === "right") {
+              const stick = readStick(src);
+              if (stick && Math.abs(stick.x) > 0.6 && !turnLatch) {
+                rotateRig(-Math.sign(stick.x) * CFG.snapTurn);
+                turnLatch = true;
+                turned = true;
+              } else if (!stick || Math.abs(stick.x) < 0.3) {
+                turnLatch = false;
+              }
+            } else {
+              const stick = readStick(src);
+              if (stick && (stick.x !== 0 || stick.y !== 0)) {
+                // stick y negatif = dorong ke atas = maju
+                moved = applyMovement(dt, stick.x, -stick.y) || moved;
+              }
+            }
+          }
+          return { moved, turned };
+        }
+
+        function rotateRig(angle) {
+          if (sessionActive && !fallbackMode) {
+            // XR: kamera dikunci headset, jadi dunia yang diputar
+            // mengelilingi posisi kepala.
+            camera.updateWorldMatrix(true, false);
+            const p = new THREE.Vector3();
+            camera.getWorldPosition(p);
+            const m = new THREE.Matrix4()
+              .makeTranslation(p.x, p.y, p.z)
+              .multiply(new THREE.Matrix4().makeRotationY(angle))
+              .multiply(new THREE.Matrix4().makeTranslation(-p.x, -p.y, -p.z))
+              .multiply(worldRoot.matrix);
+            worldRoot.matrix.copy(m);
+            worldRoot.matrix.decompose(
+              worldRoot.position,
+              worldRoot.quaternion,
+              worldRoot.scale,
+            );
+            worldRoot.matrixWorldNeedsUpdate = true;
+            return;
+          }
+          // Mode 3D: putar rig di tempat.
+          const headLocal = camera.position.clone();
+          const before = headLocal.clone().applyQuaternion(rig.quaternion);
+          rig.rotateY(angle);
+          const after = headLocal.clone().applyQuaternion(rig.quaternion);
+          rig.position.add(before.sub(after));
+        }
+
+        // Keyboard
+        function handleKeyDown(event) {
+          if (event.__gmHandled) return;
+          event.__gmHandled = true;
+          if (!sessionActive && !fallbackMode) return;
+          noteKey(event);
+          const dir = keyToDir(event);
+          if (dir) {
+            moveKeys.add(dir);
+            event.preventDefault();
+            return;
+          }
+          if (event.key === "Shift") running = true;
+          else if (event.code === "Enter" || event.code === "Space") {
+            event.preventDefault();
+            placeSelectedModel("keyboard");
+          } else if (event.code === "Digit1") selectModel(0);
+          else if (event.code === "Digit2") selectModel(1);
+          else if (event.code === "Digit0")
+            selectModel(2); // kubus demo 20 cm
+          else if (event.code === "Digit3") applyTheme("meeting");
+          else if (event.code === "Digit4") applyTheme("kelas");
+          else if (event.code === "Digit5") applyTheme("tamu");
+          else if (event.code === "Digit6") applyTheme("taman");
+          else if (event.code === "Digit7") applyTheme("kosong");
+          else if (event.code === "Backspace" || event.code === "Delete") {
+            event.preventDefault();
+            removeLastPlacedObject();
+          } else if (event.code === "KeyC") clearAllObjects();
+          else if (event.code === "KeyH") togglePerf();
+        }
+
+        function handleKeyUp(event) {
+          if (event.__gmHandled) return;
+          event.__gmHandled = true;
+          const dir = keyToDir(event);
+          if (dir) moveKeys.delete(dir);
+          if (event.key === "Shift") running = false;
+        }
+
+        // Dipasang di dua level dengan penanda agar tidak dobel proses,
+        // supaya tombol tetap tertangkap walau salah satu level terhalang.
+        window.addEventListener("keydown", handleKeyDown, true);
+        document.addEventListener("keydown", handleKeyDown, true);
+        window.addEventListener("keyup", handleKeyUp, true);
+        document.addEventListener("keyup", handleKeyUp, true);
+        window.addEventListener("blur", () => {
+          moveKeys.clear();
+          running = false;
+        });
+
+        // ============================================================
+        // KONTROL SENTUH (smartphone / mode 3D)
+        // ============================================================
+        if (matchMedia("(pointer: coarse)").matches)
+          document.body.classList.add("touch");
+
+        hud.addEventListener(
+          "pointerdown",
+          () => {
+            pointerEventCount++;
+            renderDiag();
+          },
+          true,
+        );
+
+        const joystick = $("joystick");
+        const knob = $("knob");
+        let joyPointer = null;
+        const joy = { x: 0, y: 0 };
+
+        function joyUpdate(e) {
+          const r = joystick.getBoundingClientRect();
+          const cx = r.left + r.width / 2;
+          const cy = r.top + r.height / 2;
+          let dx = (e.clientX - cx) / (r.width / 2);
+          let dy = (e.clientY - cy) / (r.height / 2);
+          const len = Math.hypot(dx, dy);
+          if (len > 1) {
+            dx /= len;
+            dy /= len;
+          }
+          joy.x = Math.abs(dx) < 0.16 ? 0 : dx;
+          joy.y = Math.abs(dy) < 0.16 ? 0 : dy;
+          knob.style.transform = `translate(${dx * (r.width / 4)}px, ${dy * (r.height / 4)}px)`;
+        }
+        joystick.addEventListener("pointerdown", (e) => {
+          joyPointer = e.pointerId;
+          try {
+            joystick.setPointerCapture(e.pointerId);
+          } catch (err) {
+            /* capture opsional */
+          }
+          joyUpdate(e);
+        });
+        joystick.addEventListener("pointermove", (e) => {
+          if (joyPointer === e.pointerId) joyUpdate(e);
+        });
+        const joyEnd = () => {
+          joyPointer = null;
+          joy.x = 0;
+          joy.y = 0;
+          knob.style.transform = "translate(0,0)";
+        };
+        joystick.addEventListener("pointerup", joyEnd);
+        joystick.addEventListener("pointercancel", joyEnd);
+
+        // ============================================================
+        // STICK KANAN: menggerakkan pandangan POV (first-person).
+        // Kiri/kanan = menoleh (memutar badan), atas/bawah = mendongak
+        // (di mode 3D; di sesi XR arah pandang mengikuti kepala).
+        // ============================================================
+        const lookpad = $("lookpad");
+        const lookknob = $("lookknob");
+        const lookVec = { x: 0, y: 0 };
+        let lookPadPointer = null;
+
+        function lookPadUpdate(e) {
+          const r = lookpad.getBoundingClientRect();
+          let dx = (e.clientX - (r.left + r.width / 2)) / (r.width / 2);
+          let dy = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
+          const len = Math.hypot(dx, dy);
+          if (len > 1) {
+            dx /= len;
+            dy /= len;
+          }
+          lookVec.x = Math.abs(dx) < 0.15 ? 0 : dx;
+          lookVec.y = Math.abs(dy) < 0.15 ? 0 : dy;
+          lookknob.style.transform =
+            "translate(" +
+            dx * (r.width / 4) +
+            "px, " +
+            dy * (r.height / 4) +
+            "px)";
+        }
+        lookpad.addEventListener("pointerdown", (e) => {
+          e.preventDefault();
+          lookPadPointer = e.pointerId;
+          try {
+            lookpad.setPointerCapture(e.pointerId);
+          } catch (err) {
+            /* capture opsional */
+          }
+          lookPadUpdate(e);
+        });
+        lookpad.addEventListener("pointermove", (e) => {
+          if (lookPadPointer === e.pointerId) lookPadUpdate(e);
+        });
+        const lookPadEnd = () => {
+          lookPadPointer = null;
+          lookVec.x = 0;
+          lookVec.y = 0;
+          lookknob.style.transform = "translate(0,0)";
+        };
+        lookpad.addEventListener("pointerup", lookPadEnd);
+        lookpad.addEventListener("pointercancel", lookPadEnd);
+
+        // Indikator W/A/S/D pada stick kiri: menyala untuk input apa pun
+        // (keyboard, panah, stick kontroler, joystick).
+        const jlabels = Array.from(document.querySelectorAll(".jlabel"));
+        function updateMoveLabels(dirs) {
+          for (const el of jlabels) {
+            el.classList.toggle("on", !!dirs[el.dataset.dir]);
+          }
+        }
+
+        // Drag untuk memutar pandangan (area sentuh kosong)
+        const touchLayer = $("touch-layer");
+        let lookPointer = null;
+        let lookLastX = 0;
+        touchLayer.addEventListener("pointerdown", (e) => {
+          lookPointer = e.pointerId;
+          lookLastX = e.clientX;
+          touchLayer.setPointerCapture(e.pointerId);
+        });
+        touchLayer.addEventListener("pointermove", (e) => {
+          if (lookPointer !== e.pointerId) return;
+          const dx = e.clientX - lookLastX;
+          lookLastX = e.clientX;
+          if (!sessionActive && !fallbackMode) return;
+          if (sessionActive) rotateRig(-dx * 0.006);
+          else if (fallbackMode) fallbackLook(-dx * 0.005, 0);
+        });
+        const lookEnd = () => {
+          lookPointer = null;
+        };
+        touchLayer.addEventListener("pointerup", lookEnd);
+        touchLayer.addEventListener("pointercancel", lookEnd);
+
+        // Mouse drag (desktop, mode 3D cadangan)
+        let mouseDown = false;
+        let mouseLastX = 0;
+        touchLayer.addEventListener("mousedown", (e) => {
+          mouseDown = true;
+          mouseLastX = e.clientX;
+        });
+        window.addEventListener("mousemove", (e) => {
+          if (!mouseDown || sessionActive) return;
+          const dx = e.clientX - mouseLastX;
+          mouseLastX = e.clientX;
+          if (fallbackMode) fallbackLook(-dx * 0.005, 0);
+        });
+        window.addEventListener("mouseup", () => (mouseDown = false));
+
+        // ============================================================
+        // TOGGLE UI
+        // ============================================================
+        const ctrlToggle = $("ctrl-toggle");
+        const audioToggle = $("audio-toggle");
+        const runBtn = $("run-btn");
+        const perfModeBtn = $("perfmode-btn");
+
+        // Tombol lari (juga dipakai di HP lewat tombol, tidak hanya Shift)
+        runBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          runToggle = !runToggle;
+          runBtn.textContent = "Lari: " + (runToggle ? "ON" : "OFF");
+          runBtn.classList.toggle("on", runToggle);
+        });
+
+        // Performance mode: paksa resolusi rendah & matikan adaptive quality
+        let performanceMode = false;
+        perfModeBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          performanceMode = !performanceMode;
+          perfModeBtn.textContent =
+            "Perf mode: " + (performanceMode ? "ON" : "OFF");
+          perfModeBtn.classList.toggle("on", performanceMode);
+          perf.quality = performanceMode ? 0.65 : 1;
+          applyQuality();
+          setStatus(
+            performanceMode
+              ? "Performance mode aktif: resolusi diturunkan (0.65x) demi FPS stabil."
+              : "Performance mode nonaktif: resolusi penuh, adaptive quality kembali bekerja.",
+          );
+        });
+        ctrlToggle.addEventListener("click", (e) => {
+          e.stopPropagation();
+          controllerMode = !controllerMode;
+          ctrlToggle.textContent =
+            "Kontroler: " + (controllerMode ? "ON" : "OFF");
+          ctrlToggle.classList.toggle("on", controllerMode);
+
+          if (controllerMode) {
+            const session = renderer.xr.getSession();
+            const sources = session ? session.inputSources.length : 0;
+            setStatus(
+              sources
+                ? "Mode kontroler aktif: stick kiri jalan, stick kanan putar, trigger letakkan."
+                : "Mode kontroler ON, tetapi belum ada kontroler terdeteksi — di emulator aktifkan controller, atau pakai WASD/panah/stick kiri.",
+            );
+          } else {
+            setStatus(
+              "Mode kontroler OFF: gerak hanya dari keyboard, panah, atau stick kiri.",
+            );
+          }
+        });
+
+        audioToggle.addEventListener("click", (e) => {
+          e.stopPropagation();
+          audioOn = !audioOn;
+          audioEnabled = audioOn;
+          audioToggle.textContent = "Audio: " + (audioOn ? "ON" : "OFF");
+          audioToggle.classList.toggle("on", audioOn);
+          try {
+            audioListener.setMasterVolume(audioOn ? 1 : 0);
+          } catch (err) {
+            /* abaikan */
+          }
+        });
+
+        function refreshEyeLabel() {
+          $("eye-val").textContent = "POV " + eyeHeight.toFixed(2) + " m";
+        }
+        function setEyeHeight(value) {
+          eyeHeight = Math.max(1.15, Math.min(1.9, value));
+          heightCalibrated = false;
+          if (fallbackMode && !sessionActive) camera.position.y = eyeHeight;
+          refreshEyeLabel();
+          setStatus(
+            "Tinggi POV diset " + eyeHeight.toFixed(2) + " m dari lantai.",
+          );
+        }
+        $("eye-up").addEventListener("click", (e) => {
+          e.stopPropagation();
+          setEyeHeight(eyeHeight + 0.05);
+        });
+        $("eye-down").addEventListener("click", (e) => {
+          e.stopPropagation();
+          setEyeHeight(eyeHeight - 0.05);
+        });
+        refreshEyeLabel();
+
+        $("mode3d-btn").addEventListener("click", (e) => {
+          e.stopPropagation();
+          switchTo3D("Beralih ke Mode 3D dari sesi AR.");
+        });
+
+        // Keluar dari sesi aktif (AR emulator/smartphone maupun Mode 3D)
+        // kembali ke panel awal. Di smartphone ini tombol yang mengakhiri
+        // sesi AR tanpa perlu gesture sistem.
+        $("exit-btn").addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (activeSession) {
+            try {
+              activeSession.end();
+            } catch (err) {
+              onSessionEnd();
+            }
+          } else {
+            fallbackMode = false;
+            hud.style.display = "none";
+            startPanel.style.display = "block";
+            reticle.visible = false;
+            setStatus("Sesi diakhiri. Pilih mode untuk memulai lagi.");
+          }
+        });
+
+        // Toggle lingkungan: showroom + dome langit + kabut sekaligus.
+        // OFF = ruang 3D seolah tidak ada (hanya model & reticle yang
+        // tampak berdiri/melayang di lingkungan ARVR); ON = ruang tampil
+        // kembali. Dipakai juga untuk menyinkronkan label chip.
+        function syncEnvChip() {
+          const chip = $("floor-toggle");
+          if (!chip) return;
+          const on = showroom.visible;
+          chip.textContent = "Lingkungan: " + (on ? "ON" : "OFF");
+          chip.classList.toggle("on", on);
+        }
+        $("floor-toggle").addEventListener("click", (e) => {
+          e.stopPropagation();
+          const on = !showroom.visible;
+          showroom.visible = on;
+          dome.visible = on;
+          scene.fog = on ? roomFog : null;
+          syncEnvChip();
+        });
+
+        // Tombol langkah: KLIK (bukan drag) untuk maju/mundur/kiri/kanan
+        // dan memutar pandangan. Jalur ini paling tahan banting di emulator
+        // yang kadang menelan tombol keyboard atau drag.
+        function stepMove(dir) {
+          const fwd = headForward(_v1).clone();
+          const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
+          const move = new THREE.Vector3();
+          if (dir === "w") move.add(fwd);
+          else if (dir === "s") move.sub(fwd);
+          else if (dir === "d") move.add(right);
+          else if (dir === "a") move.sub(right);
+          if (move.lengthSq() < 1e-6) return;
+          move.normalize().multiplyScalar(0.4);
+          if (sessionActive && !fallbackMode) {
+            worldRoot.position.sub(move);
+          } else {
+            rig.position.add(move);
+          }
+          clampToRoom();
+          setStatus(
+            "Langkah " +
+              (dir === "w"
+                ? "maju"
+                : dir === "s"
+                  ? "mundur"
+                  : dir === "a"
+                    ? "kiri"
+                    : "kanan") +
+              " 40 cm.",
+          );
+        }
+
+        document.querySelectorAll("#step-row .step").forEach((btn) => {
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (!sessionActive && !fallbackMode) {
+              setStatus("Mulai salah satu mode terlebih dahulu.");
+              return;
+            }
+            const step = btn.dataset.step;
+            if (step === "turnL") {
+              rotateRig(Math.PI / 6);
+              setStatus("Putar pandangan 30 derajat ke kiri.");
+            } else if (step === "turnR") {
+              rotateRig(-Math.PI / 6);
+              setStatus("Putar pandangan 30 derajat ke kanan.");
+            } else {
+              stepMove(step);
+            }
+          });
+        });
+
+        // D-pad gerak: bisa diklik pakai mouse di emulator, jadi gerak
+        // kamera tidak bergantung pada keyboard yang mungkin tertelan.
+        const padState = { w: false, a: false, s: false, d: false };
+        document.querySelectorAll("#dpad button[data-move]").forEach((btn) => {
+          const dir = btn.dataset.move;
+          const press = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            padState[dir] = true;
+            btn.classList.add("active");
+          };
+          const release = () => {
+            padState[dir] = false;
+            btn.classList.remove("active");
+          };
+          btn.addEventListener("pointerdown", press);
+          btn.addEventListener("pointerup", release);
+          btn.addEventListener("pointerleave", release);
+          btn.addEventListener("pointercancel", release);
+          btn.addEventListener("click", (e) => e.stopPropagation());
+        });
+        window.addEventListener("blur", () => {
+          Object.keys(padState).forEach((k) => (padState[k] = false));
+        });
+
+        $("diag-toggle").addEventListener("click", (e) => {
+          e.stopPropagation();
+          diagEl.style.display =
+            diagEl.style.display === "block" ? "none" : "block";
+          renderDiag();
+        });
+
+        // ============================================================
+        // PERFORMA: FPS, frame time, p95, adaptive quality
+        // ============================================================
+        const perfEl = $("perf");
+        const fpsEl = $("fps-now");
+        const frameAvgEl = $("frame-avg");
+        const frameP95El = $("frame-p95");
+        const qualityEl = $("quality");
+        let perfVisible = true;
+
+        const perf = {
+          window: [], // { t, ms } — selalu hanya 1 detik terakhir
+          acc: 0,
+          fps: 0,
+          avg: 0,
+          p95: 0,
+          drops: 0,
+          lowStreak: 0,
+          highStreak: 0,
+          quality: 1,
+          update(time, dt) {
+            const now = performance.now();
+            const ms = dt * 1000;
+            this.window.push({ t: now, ms });
+            while (this.window.length && now - this.window[0].t > 1000)
+              this.window.shift();
+
+            this.acc += dt;
+            if (this.acc < 0.5) return;
+            this.acc = 0;
+
+            const samples = this.window.map((s) => s.ms);
+            if (!samples.length) return;
+
+            this.avg = samples.reduce((a, b) => a + b, 0) / samples.length;
+            const sorted = [...samples].sort((a, b) => a - b);
+            this.p95 =
+              sorted[
+                Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))
+              ] || 0;
+            this.fps = this.avg > 0 ? 1000 / this.avg : 0;
+            // Frame drop = frame yang lebih lambat dari 1,5 frame @60 FPS
+            this.drops = samples.filter((v) => v > 25).length;
+
+            fpsEl.textContent = this.fps.toFixed(0);
+            frameAvgEl.textContent = this.avg.toFixed(1);
+            frameP95El.textContent = this.p95.toFixed(1);
+            perfEl.classList.toggle("low", this.fps > 0 && this.fps < 50);
+
+            // Adaptive quality hanya berpengaruh di luar sesi XR dan saat
+            // performance mode tidak dikunci manual.
+            if (!renderer.xr.isPresenting && !performanceMode) {
+              if (this.fps > 0 && this.fps < 50) {
+                this.lowStreak++;
+                this.highStreak = 0;
+              } else if (this.fps > 57) {
+                this.highStreak++;
+                this.lowStreak = 0;
+              }
+              if (this.lowStreak >= 4 && this.quality > 0.55) {
+                this.quality = Math.max(0.55, this.quality - 0.15);
+                applyQuality();
+                this.lowStreak = 0;
+                setStatus(
+                  "FPS rendah — resolusi diturunkan ke " +
+                    this.quality.toFixed(2) +
+                    "x.",
+                );
+              } else if (this.highStreak >= 8 && this.quality < 1) {
+                this.quality = Math.min(1, this.quality + 0.1);
+                applyQuality();
+                this.highStreak = 0;
+              }
+            } else {
+              qualityEl.textContent = "XR";
+            }
+            if (!renderer.xr.isPresenting) {
+              qualityEl.textContent = this.quality.toFixed(2) + "x";
+            }
+            camera.updateWorldMatrix(true, false);
+            const povPos = new THREE.Vector3();
+            camera.getWorldPosition(povPos);
+            $("pov").textContent =
+              povPos.x.toFixed(1) +
+              ", " +
+              povPos.y.toFixed(1) +
+              ", " +
+              povPos.z.toFixed(1);
+
+            // Panel diagnostik ikut ter-update selama dibuka
+            if (diagEl && diagEl.style.display === "block") renderDiag();
+          },
+        };
+
+        function applyQuality() {
+          renderer.setPixelRatio(BASE_PIXEL_RATIO * perf.quality);
+        }
+
+        function togglePerf() {
+          perfVisible = !perfVisible;
+          $("perf-wrap").style.display = perfVisible ? "flex" : "none";
+        }
+        $("perf-toggle").addEventListener("click", (e) => {
+          e.stopPropagation();
+          togglePerf();
+        });
+
+        // ============================================================
+        // DIAGNOSTIK
+        // ============================================================
+        function renderDiag() {
+          if (!diagEl || diagEl.style.display !== "block") return;
+          const lines = [
+            "WebXR: " + (navigator.xr ? "tersedia" : "TIDAK tersedia"),
+            "Sesi AR: " + (sessionActive ? "aktif" : "-"),
+            "Reference space: " + (referenceSpaceType || "-"),
+            "Hit-test: " +
+              (viewerHitSource || transientHitSource || controllerHitSource
+                ? "aktif"
+                : "-"),
+            "Reticle: " +
+              (aimMode === "air"
+                ? "melayang ke atas"
+                : aimMode === "surface"
+                  ? surfaceIsRock
+                    ? "di atas batu besar"
+                    : "di atas furnitur tema"
+                  : "lantai"),
+            "Audio: " +
+              (audioListener.context.state || "-") +
+              (audioOn ? "" : " (muted)"),
+            "Mode: " +
+              (sessionActive ? "AR/XR" : fallbackMode ? "3D" : "-") +
+              " | presenting: " +
+              (renderer.xr.isPresenting ? "ya" : "tidak"),
+            "Event keyboard: " +
+              keyEventCount +
+              " | event pointer: " +
+              pointerEventCount,
+            "Input: stick(" +
+              joy.x.toFixed(2) +
+              "," +
+              joy.y.toFixed(2) +
+              ") look(" +
+              lookVec.x.toFixed(2) +
+              "," +
+              lookVec.y.toFixed(2) +
+              ")",
+            "Tombol terakhir: " +
+              (lastKeySeen || "-") +
+              (lastKeyValue ? " (" + lastKeyValue + ")" : ""),
+            "Model dimuat: " +
+              modelTemplates.filter(Boolean).length +
+              "/" +
+              CFG.models.length,
+            "Objek ditempatkan: " + placedObjects.length,
+            "FPS " +
+              perf.fps.toFixed(0) +
+              " · frame " +
+              perf.avg.toFixed(1) +
+              " ms · p95 " +
+              perf.p95.toFixed(1) +
+              " ms",
+            "Frame drop (1 s terakhir): " + perf.drops,
+            "Pixel ratio: " + renderer.getPixelRatio().toFixed(2),
+            "-----------------------------",
+            ...log,
+          ];
+          diagEl.textContent = lines.join("\n");
+        }
+
+        // ============================================================
+        // HIT-TEST
+        // ============================================================
+        let viewerHitSource = null;
+        let transientHitSource = null;
+        let controllerHitSource = null;
+        let controllerHitSourceRef = null;
+        let referenceSpaceType = "";
+        // Probe "local-floor": HANYA alat ukur tinggi mata di atas lantai
+        // untuk kalibrasi worldRoot. Space rendering tetap "local" (poin 4).
+        let floorProbeSpace = null;
+        let currentPose = null;
+
+        function cancelHitTests() {
+          [viewerHitSource, transientHitSource, controllerHitSource].forEach(
+            (s) => {
+              try {
+                if (s) s.cancel();
+              } catch (err) {
+                /* abaikan */
+              }
+            },
+          );
+          viewerHitSource = null;
+          transientHitSource = null;
+          controllerHitSource = null;
+          controllerHitSourceRef = null;
+        }
+
+        async function setupHitTests(session) {
+          try {
+            const viewerSpace = await session.requestReferenceSpace("viewer");
+            viewerHitSource = await session.requestHitTestSource({
+              space: viewerSpace,
+            });
+          } catch (err) {
+            lastError("Hit-test viewer gagal: " + err.message);
+          }
+          try {
+            if (
+              typeof session.requestHitTestSourceForTransientInput ===
+              "function"
+            ) {
+              transientHitSource =
+                await session.requestHitTestSourceForTransientInput({
+                  profile: "generic-touchscreen",
+                });
+            }
+          } catch (err) {
+            /* tidak semua perangkat mendukung */
+          }
+        }
+
+        function onInputSourcesChange(session, event) {
+          event.added.forEach((source) => {
+            if (
+              !controllerHitSource &&
+              source.targetRayMode === "tracked-pointer" &&
+              source.targetRaySpace
+            ) {
+              session
+                .requestHitTestSource({ space: source.targetRaySpace })
+                .then((hitSource) => {
+                  controllerHitSource = hitSource;
+                  controllerHitSourceRef = source;
+                })
+                .catch(() => {});
+            }
+          });
+          event.removed.forEach((source) => {
+            if (source === controllerHitSourceRef) {
+              try {
+                if (controllerHitSource) controllerHitSource.cancel();
+              } catch (err) {
+                /* abaikan */
+              }
+              controllerHitSource = null;
+              controllerHitSourceRef = null;
+            }
+          });
+        }
+
+        function pickHit(frame, referenceSpace, viewerOnly) {
+          let hit = null;
+          if (!viewerOnly && controllerHitSource) {
+            const r = frame.getHitTestResults(controllerHitSource);
+            if (r.length) hit = r[0];
+          }
+          if (
+            !hit &&
+            transientHitSource &&
+            frame.getHitTestResultsForTransientInput
+          ) {
+            const transients =
+              frame.getHitTestResultsForTransientInput(transientHitSource);
+            for (const t of transients) {
+              if (t.results && t.results.length) {
+                hit = t.results[0];
+                break;
+              }
+            }
+          }
+          if (!hit && viewerHitSource) {
+            const r = frame.getHitTestResults(viewerHitSource);
+            if (r.length) hit = r[0];
+          }
+          return hit;
+        }
+
+        // Reticle dipakai sebagai titik POV kamera dan mengikuti ARAH
+        // PANDANG PENUH (3D), bukan selalu diproyeksikan ke lantai:
+        //  - menunduk  -> reticle menempel di lantai (perpotongan sinar),
+        //  - lurus     -> lantai tepat di depan kamera,
+        //  - MENDONGAK -> reticle NAIK ke udara mengikuti pandangan,
+        //    melayang di dalam ketinggian ruangan (bukan menetap di lantai).
+        // Model yang diletakkan saat reticle naik pun ikut melayang.
+        let aimValid = false;
+        let aimMode = "floor"; // "floor" | "air" | "surface"
+        let surfaceIsRock = false; // mode "surface" menempel di batu besar?
+        const _aimPos = new THREE.Vector3(0, 0.01, -1.6);
+        const _aimTarget = new THREE.Vector3();
+        const _aimQ = new THREE.Quaternion();
+        const _qAirWorld = new THREE.Quaternion();
+        const _qParent = new THREE.Quaternion();
+        const _aimN = new THREE.Vector3();
+        const AIM_UP = new THREE.Vector3(0, 1, 0);
+        const _hitM = new THREE.Matrix4(); // pose hit-test (Float32Array)
+        const _hitQ = new THREE.Quaternion(); // orientasi bidang hit-test
+        let aimInit = false;
+
+        // Pemilih permukaan penempatan: sinar pandang diuji ke seluruh
+        // objek bertanda "placeable" — permukaan atas furniture tema
+        // (meja, kursi, rak, pijakan batu, tanah pot, dll.) DAN kedua
+        // batu besar taman. Hanya permukaan yang menghadap ke atas
+        // (normal.Y tinggi) yang sah, supaya model tidak menempel di
+        // sisi kaki meja atau sisi batu.
+        const _placeRay = new THREE.Raycaster();
+        _placeRay.far = 7;
+        const _nrmMat = new THREE.Matrix3();
+        const _nrm = new THREE.Vector3();
+        function pickThemeSurface(origin, dir) {
+          const targets = [];
+          if (themeRoot.visible && themeRoot.children.length)
+            targets.push(...themeRoot.children);
+          if (showroom.visible) {
+            for (const d of rocks) targets.push(d.mesh);
+          }
+          if (!targets.length) return null;
+          _placeRay.set(origin, dir);
+          const hits = _placeRay.intersectObjects(targets, true);
+          for (let i = 0; i < hits.length; i++) {
+            const h = hits[i];
+            if (!h.object.visible || !h.face) continue;
+            if (!h.object.userData || !h.object.userData.placeable) continue;
+            _nrm.copy(h.face.normal);
+            _nrmMat.getNormalMatrix(h.object.matrixWorld);
+            _nrm.applyMatrix3(_nrmMat).normalize();
+            if (_nrm.y > 0.55) return h;
+          }
+          return null;
+        }
+
+        function updateReticle(dt, frame) {
+          camera.updateWorldMatrix(true, false);
+          worldRoot.updateMatrixWorld(true);
+          const origin = new THREE.Vector3();
+          const dir = new THREE.Vector3();
+          camera.getWorldPosition(origin);
+          camera.getWorldDirection(dir);
+
+          // PRIORITAS 0: hasil WebXR Hit-Test asli (poin capstone:
+          // "penempatan objek di atas bidang lantai fisik"). Bila sesi
+          // menyediakan sumber hit-test viewer, reticle menempel pada
+          // bidang FISIK yang terdeteksi WebXR (lantai/meja nyata di HP
+          // atau emulator). Pose (di ruang reference) dipindah ke dunia
+          // aplikasi lewat matrixWorld rig.
+          let hitUsed = false;
+          if (frame && sessionActive && renderer.xr.isPresenting) {
+            const refSpace = renderer.xr.getReferenceSpace();
+            if (refSpace) {
+              const hit = pickHit(frame, refSpace, true);
+              if (hit) {
+                const pose = hit.getPose(refSpace);
+                if (pose && pose.transform && pose.transform.matrix) {
+                  _hitM.fromArray(pose.transform.matrix);
+                  _aimTarget
+                    .setFromMatrixPosition(_hitM)
+                    .applyMatrix4(rig.matrixWorld);
+                  _aimTarget.y += 0.005;
+                  // Orientasi bidang: datar di lantai/permukaan mendatar,
+                  // billboard bila bidangnya miring (dinding).
+                  const ori = pose.transform.orientation;
+                  _hitQ.set(ori.x, ori.y, ori.z, ori.w);
+                  const upY = _aimN.set(0, 1, 0).applyQuaternion(_hitQ).y;
+                  const localHit = worldRoot.worldToLocal(_aimTarget.clone());
+                  aimMode = localHit.y < 0.12 || upY > 0.7 ? "floor" : "air";
+                  hitUsed = true;
+                }
+              }
+            }
+          }
+
+          if (!hitUsed) {
+            // Sinar pandang dikerjakan di ruang LOKAL worldRoot supaya
+            // matematika lantai (y=0), plafon (ROOM_HEIGHT), dan dinding
+            // (±HALF_ROOM) tetap benar pada reference space "local" yang
+            // origin-nya di ketinggian mata (poin 4 tugas).
+            const originL = worldRoot.worldToLocal(origin.clone());
+            const dirL = dir.clone().transformDirection(worldRoot.matrixWorld);
+
+            // PRIORITAS 1: permukaan placeable — furniture tema (meja,
+            // kursi, rak) dan BATU BESAR taman. Bila sinar pandang
+            // mengenai permukaan yang menghadap ke atas, reticle MENEMPEL
+            // di situ — model bisa diletakkan DI ATAS objek lingkungan
+            // ARVR (puncak batu, meja, kursi), bukan menembus sampai ke
+            // lantai. Kalau tidak kena, lanjut ke logika lantai/udara.
+            const themeHit = pickThemeSurface(origin, dir);
+            if (themeHit) {
+              if (
+                themeHit.object.userData &&
+                themeHit.object.userData.rockIndex !== undefined
+              ) {
+                // Batu besar: jepret ke dataran puncaknya supaya model
+                // benar-benar bersentuhan dengan puncak batu.
+                _aimTarget.copy(
+                  snapToRockTop(
+                    rocks[themeHit.object.userData.rockIndex],
+                    themeHit.point,
+                  ),
+                );
+                surfaceIsRock = true;
+              } else {
+                _aimTarget.set(
+                  themeHit.point.x,
+                  themeHit.point.y + 0.004,
+                  themeHit.point.z,
+                );
+                surfaceIsRock = false;
+              }
+              aimMode = "surface";
+            } else if (dirL.y <= -0.06) {
+              // Pandangan menunduk: titik potong sinar pandang dengan lantai,
+              // dibatasi 4.5 m supaya penanda tidak lari jauh.
+              const t = -originL.y / dirL.y;
+              if (isFinite(t) && t >= 0.2 && t <= 4.5) {
+                _aimTarget.copy(
+                  worldRoot.localToWorld(
+                    new THREE.Vector3(
+                      originL.x + dirL.x * t,
+                      0.01,
+                      originL.z + dirL.z * t,
+                    ),
+                  ),
+                );
+              } else {
+                const flatL = new THREE.Vector3(dirL.x, 0, dirL.z);
+                if (flatL.lengthSq() < 1e-6) flatL.set(0, 0, -1);
+                flatL.normalize().multiplyScalar(2.0);
+                flatL.add(originL);
+                flatL.y = 0.01;
+                _aimTarget.copy(worldRoot.localToWorld(flatL));
+              }
+              aimMode = "floor";
+            } else if (dirL.y >= 0.12) {
+              // Pandangan ke ATAS: reticle NAIK menyusuri sinar pandang.
+              // Jarak dihentikan tepat pada "cangkang" ruangan ARVR
+              // (plafon atau dinding) supaya reticle selalu berada di dalam
+              // ruangan DAN selalu terlihat di arah pandang (on-axis).
+              const desired = THREE.MathUtils.clamp(
+                1.5 / Math.max(dirL.y, 0.22),
+                0.7,
+                2.4,
+              );
+              const yCeil = ROOM_HEIGHT - 0.12;
+              const limW = HALF_ROOM - 0.35;
+              let tRoom = Infinity;
+              if (dirL.y > 1e-4) tRoom = (yCeil - originL.y) / dirL.y;
+              if (dirL.x > 1e-4)
+                tRoom = Math.min(tRoom, (limW - originL.x) / dirL.x);
+              if (dirL.x < -1e-4)
+                tRoom = Math.min(tRoom, (-limW - originL.x) / dirL.x);
+              if (dirL.z > 1e-4)
+                tRoom = Math.min(tRoom, (limW - originL.z) / dirL.z);
+              if (dirL.z < -1e-4)
+                tRoom = Math.min(tRoom, (-limW - originL.z) / dirL.z);
+              if (!isFinite(tRoom) || tRoom <= 0) tRoom = 2.4;
+              const dist = THREE.MathUtils.clamp(
+                Math.min(desired, tRoom),
+                0.45,
+                2.4,
+              );
+              _aimTarget.copy(
+                worldRoot.localToWorld(
+                  originL.clone().addScaledVector(dirL, dist),
+                ),
+              );
+              // Jepret tinggi reticle di ruang lokal (0,3 m .. plafon).
+              const localT = worldRoot.worldToLocal(_aimTarget.clone());
+              localT.y = THREE.MathUtils.clamp(localT.y, 0.3, yCeil);
+              _aimTarget.copy(worldRoot.localToWorld(localT));
+              aimMode = "air";
+            } else {
+              // Pandangan lurus: penanda di lantai tepat di depan kamera.
+              const flatL = new THREE.Vector3(dirL.x, 0, dirL.z);
+              if (flatL.lengthSq() < 1e-6) flatL.set(0, 0, -1);
+              flatL.normalize().multiplyScalar(2.0);
+              flatL.add(originL);
+              flatL.y = 0.01;
+              _aimTarget.copy(worldRoot.localToWorld(flatL));
+              aimMode = "floor";
+            }
+
+            // Jepret tetap di dalam taman (tidak menembus pagar) dan
+            // dorong keluar dari kaki batu besar supaya reticle tidak
+            // berada "di dalam" batu.
+            const limA = HALF_ROOM - 0.35;
+            const clampL = worldRoot.worldToLocal(_aimTarget.clone());
+            clampL.x = Math.max(-limA, Math.min(limA, clampL.x));
+            clampL.z = Math.max(-limA, Math.min(limA, clampL.z));
+            pushOutOfRocks(clampL);
+            _aimTarget.copy(worldRoot.localToWorld(clampL));
+          }
+
+          // Gerak reticle dihaluskan agar tidak melompat saat pandangan
+          // berubah cepat.
+          if (!aimInit) {
+            _aimPos.copy(_aimTarget);
+            aimInit = true;
+          }
+          const k = 1 - Math.exp(-14 * dt);
+          _aimPos.lerp(_aimTarget, k);
+
+          reticle.position.copy(worldRoot.worldToLocal(_aimPos.clone()));
+
+          // Orientasi: mode lantai = datar mengikuti lantai; mode udara =
+          // menghadap kamera (billboard) supaya terbaca sebagai penanda
+          // udara, bukan lingkaran di lantai.
+          const air = aimMode === "air";
+          if (air) {
+            _aimN.copy(origin).sub(_aimPos);
+            if (_aimN.lengthSq() > 1e-8) {
+              _aimN.normalize();
+              _qAirWorld.setFromUnitVectors(AIM_UP, _aimN);
+              worldRoot.getWorldQuaternion(_qParent);
+              _qParent.invert();
+              _aimQ.copy(_qParent).multiply(_qAirWorld);
+            }
+          } else {
+            _aimQ.identity();
+          }
+          reticle.quaternion.slerp(_aimQ, k);
+          reticle.updateMatrix();
+          reticle.matrixWorldNeedsUpdate = true;
+          aimValid = true;
+
+          // Penanda bantu: tiang ke atas (mode lantai) atau garis jatuh +
+          // titik proyeksi lantai (mode udara). Semua tegak terhadap lantai.
+          const showAim = sessionActive || fallbackMode;
+          const rp = worldRoot.worldToLocal(_aimPos.clone());
+          if (air) {
+            spawnBeam.visible = false;
+            dropLine.visible = showAim;
+            dropDot.visible = showAim;
+            const h = Math.max(0.06, rp.y);
+            dropLine.position.set(rp.x, h / 2, rp.z);
+            dropLine.scale.y = h;
+            dropDot.position.set(rp.x, 0.012, rp.z);
+          } else if (aimMode === "surface") {
+            // Di atas furnitur: garis jatuh ke lantai menegaskan bahwa
+            // model berdiri di ketinggian permukaan (meja/rak), bukan
+            // melayang bebas di udara.
+            spawnBeam.visible = false;
+            dropLine.visible = showAim;
+            dropDot.visible = showAim;
+            const hs = Math.max(0.06, rp.y);
+            dropLine.position.set(rp.x, hs / 2, rp.z);
+            dropLine.scale.y = hs;
+            dropDot.position.set(rp.x, 0.012, rp.z);
+          } else {
+            dropLine.visible = false;
+            dropDot.visible = false;
+            spawnBeam.visible = showAim;
+            spawnBeam.position.set(rp.x, 0.4, rp.z);
+          }
+          reticle.visible = showAim;
+          reticle.material.color.setHex(
+            air ? 0x9bd8ff : aimMode === "surface" ? 0x8ef2b6 : 0xffffff,
+          );
+        }
+
+        // ============================================================
+        // SESI AR
+        // ============================================================
+        let activeSession = null;
+        let starting = false;
+        let fallbackMode = false;
+        let fallbackYaw = 0;
+        let fallbackPitch = 0;
+
+        const startButtons = [
+          $("emulator-btn"),
+          $("mobile-btn"),
+          $("fallback-btn"),
+        ];
+        function setButtonsDisabled(disabled) {
+          startButtons.forEach((b) => (b.disabled = disabled));
+        }
+
+        let fallbackAfterEnd = false;
+        let sessionStartTs = 0;
+        let sessionStartCount = 0;
+        let inputHintShown = false;
+        function switchTo3D(reason) {
+          if (fallbackMode) return;
+          setStatus(reason || "Beralih ke Mode 3D.");
+          if (activeSession) {
+            fallbackAfterEnd = true;
+            try {
+              activeSession.end();
+            } catch (err) {
+              fallbackAfterEnd = false;
+              startFallback();
+            }
+          } else {
+            startFallback();
+          }
+        }
+
+        function onSessionEnd() {
+          sessionActive = false;
+          activeSession = null;
+          hud.style.display = "none";
+          startPanel.style.display = "block";
+          setButtonsDisabled(false);
+          reticle.visible = false;
+          spawnBeam.visible = false;
+          dropLine.visible = false;
+          dropDot.visible = false;
+          aimInit = false;
+          dome.visible = true;
+          dome.material.opacity = DOME_OPACITY;
+          showroom.visible = true;
+          scene.fog = roomFog;
+          syncEnvChip();
+          cancelHitTests();
+          currentPose = null;
+          moveKeys.clear();
+          baseHeight = 0;
+          heightCalibrated = false;
+          rig.position.set(0, 0, 0);
+          rig.rotation.set(0, 0, 0);
+          // Kembalikan dunia ke titik nol (lokomosi sesi AR memindahkan
+          // worldRoot) dan lepas probe pengukur tinggi mata.
+          worldRoot.position.set(0, 0, 0);
+          floorProbeSpace = null;
+          if (fallbackAfterEnd) {
+            fallbackAfterEnd = false;
+            startFallback();
+            return;
+          }
+          setStatus("Sesi AR berakhir. Tekan tombol mulai untuk mencoba lagi.");
+        }
+
+        async function startAR(mode) {
+          if (starting || activeSession) return;
+
+          if (!navigator.xr) {
+            lastError("navigator.xr tidak tersedia.");
+            setStatus(
+              "WebXR tidak tersedia. Buka lewat HTTPS/localhost di Chrome, atau aktifkan Immersive Web Emulator.",
+            );
+            return;
+          }
+
+          let supported = false;
+          try {
+            supported = await navigator.xr.isSessionSupported("immersive-ar");
+          } catch (err) {
+            supported = false;
+          }
+          if (!supported) {
+            setStatus(
+              "Perangkat/browser ini tidak mendukung immersive-ar. Gunakan MODE 3D.",
+            );
+            return;
+          }
+
+          starting = true;
+          setButtonsDisabled(true);
+          try {
+            audioListener.context.resume().catch(() => {});
+          } catch (err) {
+            /* abaikan */
+          }
+
+          const isMobile = mode === "mobile";
+          const init = {
+            requiredFeatures: ["hit-test"],
+            optionalFeatures: ["local-floor", "anchors"],
+          };
+          // dom-overlay diminta OPSIONAL di semua mode: kalau didukung
+          // (Quest 3 / emulator), HUD tetap tampil dan bisa diklik saat
+          // sesi immersive berjalan. Kalau tidak didukung, diabaikan saja.
+          init.optionalFeatures.push("dom-overlay");
+          init.domOverlay = { root: hud };
+
+          hud.style.display = "block";
+          modeTag.textContent = isMobile ? "DOM OVERLAY" : "EMULATOR";
+          modeTag.className = "tag ok";
+          const exitBtn = $("exit-btn");
+          if (exitBtn) exitBtn.textContent = "Keluar AR";
+          setStatus("Meminta sesi AR...");
+
+          try {
+            const session = await navigator.xr.requestSession(
+              "immersive-ar",
+              init,
+            );
+            activeSession = session;
+            sessionActive = true;
+
+            startPanel.style.display = "none";
+            focusCanvas();
+            sessionStartTs = performance.now();
+            sessionStartCount = keyEventCount + pointerEventCount;
+            inputHintShown = false;
+
+            // POIN 4 TUGAS: reference space type DIKUNCI "local" (tidak
+            // diganti-ganti). "local-floor" hanya diminta sebagai alat
+            // ukur tinggi mata untuk kalibrasi lantai di render loop.
+            const spaceType = "local";
+            referenceSpaceType = spaceType;
+            renderer.xr.setReferenceSpaceType(spaceType);
+            try {
+              floorProbeSpace =
+                await session.requestReferenceSpace("local-floor");
+            } catch (err) {
+              floorProbeSpace = null;
+            }
+            await renderer.xr.setSession(session);
+
+            rig.position.set(0, 0, 0);
+            rig.rotation.set(0, 0, 0);
+
+            // TAMAN MENGCAKUPI PENUH RUANG ARVR DI SEMUA MODE: emulator
+            // laptop DAN smartphone melihat lingkungan taman nyata yang
+            // sama (rumput, pagar, pohon, 2 batu besar) membungkus penuh
+            // ruang ARVR — pengalaman ARVR di smartphone jadi nyata persis
+            // seperti di emulator. Kamera passthrough tetap hidup di
+            // baliknya (hit-test lantai fisik tetap bekerja), dan chip
+            // "Lingkungan" bisa mematikan taman kapan saja untuk melihat
+            // passthrough kamera murni.
+            dome.visible = true;
+            showroom.visible = true;
+            scene.fog = roomFog;
+            syncEnvChip();
+
+            session.addEventListener("end", onSessionEnd, { once: true });
+            session.addEventListener("inputsourceschange", (event) =>
+              onInputSourcesChange(session, event),
+            );
+
+            setupHitTests(session);
+
+            // Umumkan apakah tombol HUD benar-benar aktif di dalam sesi:
+            // DOM Overlay aktif = semua tombol HUD tampil & bisa diklik
+            // langsung di dalam sesi AR (penting di smartphone).
+            const overlayOn = !!(
+              session.domOverlayState && session.domOverlayState.enabled
+            );
+            setStatus(
+              "AR aktif (" +
+                spaceType +
+                "). " +
+                (overlayOn
+                  ? "DOM Overlay aktif: semua tombol HUD bisa diklik langsung di dalam sesi."
+                  : "Gunakan W/A/S/D, panah, atau stick kontroler untuk berjalan.") +
+                (isMobile
+                  ? " Taman tampil penuh; chip 'Lingkungan' mematikannya untuk passthrough kamera."
+                  : ""),
+            );
+          } catch (err) {
+            console.error(err);
+            lastError("Gagal memulai AR: " + err.message);
+            sessionActive = false;
+            activeSession = null;
+            hud.style.display = "none";
+            startPanel.style.display = "block";
+            setStatus("Gagal memulai AR: " + err.message + " (coba MODE 3D).");
+          } finally {
+            setButtonsDisabled(false);
+            starting = false;
+            renderDiag();
+          }
+        }
+
+        // ============================================================
+        // MODE 3D CADANGAN (tanpa WebXR)
+        // ============================================================
+        function focusCanvas() {
+          try {
+            renderer.domElement.tabIndex = 0;
+            renderer.domElement.focus();
+            window.focus();
+          } catch (err) {
+            /* abaikan */
+          }
+        }
+
+        function startFallback(source) {
+          fallbackMode = true;
+          // Pastikan dunia kembali ke titik nol (Mode 3D memakai kamera
+          // langsung, bukan worldRoot).
+          worldRoot.position.set(0, 0, 0);
+          // Mode 3D tidak punya lingkungan ARVR di belakang kanvas, jadi
+          // ruang 3D (dome + showroom) ditampilkan kembali sebagai
+          // lingkungan penggantinya.
+          dome.visible = true;
+          dome.material.opacity = DOME_OPACITY;
+          showroom.visible = true;
+          scene.fog = roomFog;
+          syncEnvChip();
+          aimInit = false;
+          focusCanvas();
+          startPanel.style.display = "none";
+          hud.style.display = "block";
+          modeTag.textContent =
+            source === "emulator" ? "EMULATOR • POV 3D" : "MODE 3D";
+          modeTag.className = source === "emulator" ? "tag ok" : "tag warn";
+          const exitBtn = $("exit-btn");
+          if (exitBtn) exitBtn.textContent = "Keluar ke Menu";
+          camera.position.set(0, eyeHeight, 2.6);
+          fallbackYaw = 0;
+          fallbackPitch = -0.34; // menunduk wajar supaya lantai & model masuk frame
+          camera.rotation.set(fallbackPitch, fallbackYaw, 0, "YXZ");
+          setStatus(
+            source === "emulator"
+              ? "Mode emulator aktif (POV 3D). WASD/panah/stik kiri = jalan, stik kanan = pandang, Enter = letakkan model."
+              : "Mode 3D aktif. WASD/panah untuk jalan, drag untuk melihat, Enter untuk meletakkan.",
+          );
+        }
+
+        function fallbackLook(dx, dy) {
+          fallbackYaw += dx;
+          fallbackPitch = Math.max(-1.2, Math.min(1.2, fallbackPitch + dy));
+          camera.rotation.set(fallbackPitch, fallbackYaw, 0, "YXZ");
+        }
+
+        $("emulator-btn").addEventListener("click", () => startAR("emulator"));
+        $("mobile-btn").addEventListener("click", () => startAR("mobile"));
+        $("fallback-btn").addEventListener("click", () => startFallback());
+
+        // ============================================================
+        // LOOP RENDER
+        // ============================================================
+        const clock = new THREE.Clock();
+
+        renderer.setAnimationLoop((time, frame) => {
+          const dt = Math.min(clock.getDelta(), 0.05);
+          perf.update(time, dt);
+
+          // ========================================================
+          // INPUT DIPROSES DI SEMUA MODE (AR emulator, AR smartphone,
+          // dan Mode 3D) dengan jalur yang sama — supaya stick, WASD,
+          // panah, dan kontroler selalu berfungsi sama persis.
+          // ========================================================
+          const presenting = !!(
+            sessionActive &&
+            renderer.xr.isPresenting &&
+            activeSession
+          );
+
+          let refSpace = null;
+          if (presenting) {
+            try {
+              refSpace = renderer.xr.getReferenceSpace();
+              if (frame && refSpace) {
+                const pose = frame.getViewerPose(refSpace);
+                currentPose = pose ? pose.views[0] : null;
+              }
+            } catch (err) {
+              lastError("Pose XR gagal: " + err.message);
+            }
+          }
+
+          if (sessionActive || fallbackMode) {
+            povReticle.visible = true;
+            const movedKey = keyboardMovement(dt);
+            const ctrl = sessionActive
+              ? controllerMovement(dt)
+              : { moved: false, turned: false };
+            applyTouchMovement(dt);
+
+            if (lookVec.x || lookVec.y) {
+              if (sessionActive && !fallbackMode) {
+                rotateRig(-lookVec.x * 1.9 * dt);
+              } else {
+                fallbackLook(-lookVec.x * 1.9 * dt, -lookVec.y * 1.2 * dt);
+              }
+            }
+
+            const usingPad = ctrl.moved || ctrl.turned;
+            const usingKeys = movedKey || moveKeys.size > 0;
+            inputState.textContent = usingPad
+              ? "kontroler"
+              : usingKeys
+                ? "keyboard"
+                : joyPointer !== null
+                  ? "layar sentuh"
+                  : "siap";
+
+            // POIN 4: space rendering dikunci "local" (origin di posisi
+            // kepala saat sesi dimulai). Lantai fisik dicari dengan
+            // mengukur tinggi mata pada space "local-floor" (probe ukur,
+            // bila runtime menyediakannya): worldRoot digeser sehingga
+            // lantai showroom sejajar lantai nyata, apa pun konvensi
+            // origin runtimenya. Tanpa probe, fallback ke eyeHeight.
+            if (sessionActive) {
+              // XRRigidTransform.position adalah DOMPoint (punya .y), bukan array.
+              const headY = currentPose
+                ? currentPose.transform.position.y
+                : camera.position.y;
+              let eyeAboveFloor = null;
+              if (floorProbeSpace && frame) {
+                try {
+                  const fp = frame.getViewerPose(floorProbeSpace);
+                  if (fp && fp.transform)
+                    eyeAboveFloor = fp.transform.position.y;
+                } catch (err) {
+                  eyeAboveFloor = null;
+                }
+              }
+              if (!isFinite(headY)) {
+                worldRoot.position.y = 0;
+              } else if (isFinite(eyeAboveFloor)) {
+                // Lantai di space "local" = tinggi kepala - tinggi mata
+                // di atas lantai (hasil ukur runtime, bukan asumsi).
+                worldRoot.position.y = headY - eyeAboveFloor;
+              } else {
+                worldRoot.position.y = headY - eyeHeight;
+              }
+              if (!heightCalibrated) {
+                baseHeight = 0;
+                rig.position.y = 0;
+                heightCalibrated = true;
+              }
+            }
+
+            if (
+              sessionActive &&
+              !inputHintShown &&
+              performance.now() - sessionStartTs > 8000 &&
+              keyEventCount + pointerEventCount === sessionStartCount
+            ) {
+              inputHintShown = true;
+              setStatus(
+                "Belum ada input keyboard/pointer yang masuk di sesi AR ini. Coba tombol klik Maju/Mundur/Kiri/Kanan, stik di layar, atau tekan 'Ke Mode 3D'.",
+              );
+            }
+
+            if (fallbackMode && !sessionActive) camera.position.y = eyeHeight;
+            clampToRoom();
+            updateMoveReticle(dt);
+            updateReticle(dt, frame);
+          }
+
+          updateMoveLabels(currentDirs());
+
+          // Animasi pop-up objek + rotasi kubus demo (poin 5: kubus
+          // 20 cm berotasi stabil di titik penempatannya).
+          // Animasi spawn: skala 0 -> 1 (easeOutBack, 0.6 detik) dan
+          // fade-in opacity, berbasis waktu (bukan per frame).
+          const SPAWN_DUR = 0.6;
+          for (const item of placedObjects) {
+            if (item.spawnT < SPAWN_DUR) {
+              item.spawnT = Math.min(item.spawnT + dt, SPAWN_DUR);
+              const k = item.spawnT / SPAWN_DUR;
+              const c1 = 1.70158;
+              const c3 = c1 + 1;
+              const eased =
+                1 + c3 * Math.pow(k - 1, 3) + c1 * Math.pow(k - 1, 2);
+              item.root.scale.setScalar(Math.max(eased, 0.0001));
+              const a = Math.min(1, k * 1.5);
+              for (const f of item.fadeMats) f.mat.opacity = f.opacity * a;
+              if (k >= 1) {
+                item.root.scale.setScalar(1);
+                for (const f of item.fadeMats) {
+                  f.mat.opacity = f.opacity;
+                  f.mat.transparent = f.transparent;
+                  f.mat.needsUpdate = true;
+                }
+              }
+            }
+            if (item.spin) item.root.rotation.y += dt * 1.4;
+          }
+          for (const m of mixers) m.update(dt);
+
+          renderer.render(scene, camera);
+        });
+
+        // Penunjuk arah gerak (reticle kedua).
+        const _mrPos = new THREE.Vector3();
+        function updateMoveReticle(dt) {
+          camera.updateWorldMatrix(true, false);
+          worldRoot.updateMatrixWorld(true);
+          camera.getWorldPosition(_mrPos);
+
+          const speed = _vel.length();
+          const moving = speed > 0.06;
+          let dir;
+          if (moving) {
+            dir = _vel.clone().normalize();
+          } else {
+            dir = headForward(_v2).clone();
+          }
+          // Hitung di ruang LOKAL worldRoot (lantai y=0) supaya penunjuk
+          // arah gerak tetap tepat pada reference space "local" yang
+          // origin-nya di ketinggian mata.
+          const headL = worldRoot.worldToLocal(_mrPos.clone());
+          const dirL = dir.transformDirection(worldRoot.matrixWorld);
+          const dist = moving ? 1.85 : 1.7;
+          const lim = HALF_ROOM - 0.55;
+          const rx = Math.max(-lim, Math.min(lim, headL.x + dirL.x * dist));
+          const rz = Math.max(-lim, Math.min(lim, headL.z + dirL.z * dist));
+          moveReticle.position.set(rx, 0, rz);
+          moveReticle.rotation.y =
+            Math.atan2(dir.x, dir.z) - worldRoot.rotation.y;
+          moveReticle.visible = sessionActive;
+          // Saat diam tetap terlihat (redup), saat bergerak menyala penuh.
+          const targetOpacity = moving ? 0.95 : 0.55;
+          moveMat.opacity +=
+            (targetOpacity - moveMat.opacity) * Math.min(1, dt * 8);
+        }
+
+        // Dinding ruang nyata: kamera berhenti di batas ruang, tidak tembus.
+        // Batas ini TETAP AKTIF walau ruangan disembunyikan — ruang 3D tetap
+        // "ada" secara fungsi, hanya tidak terlihat.
+        const _cp = new THREE.Vector3();
+        function clampToRoom() {
+          camera.updateWorldMatrix(true, false);
+          worldRoot.updateMatrixWorld(true);
+          camera.getWorldPosition(_cp);
+          const local = worldRoot.worldToLocal(_cp.clone());
+          const lim = HALF_ROOM - 0.45;
+          const nx = Math.max(-lim, Math.min(lim, local.x));
+          const nz = Math.max(-lim, Math.min(lim, local.z));
+          if (nx !== local.x || nz !== local.z) {
+            const dx = nx - local.x;
+            const dz = nz - local.z;
+            worldRoot.position.x += dx;
+            worldRoot.position.z += dz;
+            _vel.set(0, 0, 0);
+          }
+        }
+
+        function currentDirs() {
+          return {
+            w:
+              moveKeys.has("w") || joy.y < -0.2 || padState.w || _vel.z < -0.05,
+            s: moveKeys.has("s") || joy.y > 0.2 || padState.s,
+            a: moveKeys.has("a") || joy.x < -0.2 || padState.a,
+            d: moveKeys.has("d") || joy.x > 0.2 || padState.d,
+          };
+        }
+
+        function applyTouchMovement(dt) {
+          const padX = (padState.d ? 1 : 0) - (padState.a ? 1 : 0);
+          const padZ = (padState.w ? 1 : 0) - (padState.s ? 1 : 0);
+          const x = joy.x + padX;
+          const z = -joy.y + padZ;
+          if (x === 0 && z === 0) return false;
+          return applyMovement(dt, x, z);
+        }
+
+        // ============================================================
+        // RESIZE
+        // ============================================================
+        window.addEventListener("resize", () => {
+          if (renderer.xr.isPresenting) return;
+          camera.aspect = window.innerWidth / window.innerHeight;
+          camera.updateProjectionMatrix();
+          renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // ============================================================
+        // INIT
+        // ============================================================
+        // Hook untuk pengecekan manual di console emulator / tes otomatis
+        window.showroom = {
+          THREE,
+          scene,
+          camera,
+          rig,
+          renderer,
+          perf,
+          placedObjects,
+          CFG,
+          worldRoot,
+          rocks,
+          placeSelectedModel,
+          removePlacedObject,
+          removeLastPlacedObject,
+        };
+
+        selectModel(0);
+        updateObjectCount();
+        setStatus("Siap. Pilih mode untuk memulai.");
+        renderDiag();
+      })();
+    </script>
+  </body>
+</html>
